@@ -1,6 +1,6 @@
 # Sampled sensitivity traces for MetaOptimize
 
-Jasper Jonkhans · Research exposé
+Jasper Jonkhans · Research exposé - paper in progress
 
 A model with 11.2 million weights needs only one scalar meta-gradient to adapt a global learning rate. How much of the model's sensitivity trace does the optimizer need to estimate that scalar? I tested this by varying which traces I retained while continuing to train every weight.
 
