@@ -1,0 +1,230 @@
+"""Draw the five paper figures. Run with Python, NumPy and Matplotlib."""
+
+import matplotlib as mpl
+mpl.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FixedLocator, NullLocator
+import numpy as np
+
+from results import ROOT, NETWORKS, VARIANTS, dense, live, panels, resnet
+
+INK, BLUE, RUST = '#202731', '#1558a5', '#bb4d1f'
+RULE, SOFT = '#87919b', '#d2d7dd'
+COLORS = dict(zip(VARIANTS, (INK, BLUE, RUST), strict=True))
+LABELS = {'full': 'Full', 'sqrt1': r'$\sqrt{n}$', 'sqrt32': r'$32\sqrt{n}$'}
+TITLES = ('Fashion-MNIST', 'CIFAR-10', 'Walker actor', 'Walker critic')
+WIDTH = 6.35
+mpl.rcParams.update({
+    'font.family': 'sans-serif', 'font.sans-serif': ['Liberation Sans', 'DejaVu Sans'],
+    'font.size': 8.5, 'mathtext.fontset': 'stix', 'pdf.fonttype': 42,
+    'axes.spines.right': False, 'axes.spines.top': False, 'axes.linewidth': .55,
+    'axes.edgecolor': INK, 'text.color': INK, 'axes.labelcolor': INK,
+    'xtick.color': INK, 'ytick.color': INK, 'xtick.labelsize': 7.6, 'ytick.labelsize': 7.6,
+    'xtick.major.size': 2.4, 'ytick.major.size': 2.4, 'xtick.major.pad': 2.3, 'ytick.major.pad': 2.3,
+    'xtick.major.width': .5, 'ytick.major.width': .5, 'axes.labelpad': 3,
+    'legend.frameon': False, 'legend.fontsize': 7.6, 'lines.solid_capstyle': 'round',
+    'axes.axisbelow': True, 'figure.facecolor': 'white', 'savefig.facecolor': 'white',
+})
+
+
+def save(fig, name):
+    base = ROOT / 'figures' / name
+    base.parent.mkdir(exist_ok=True)
+    fig.savefig(base.with_suffix('.pdf'), metadata={'CreationDate': None})
+    fig.savefig(base.with_suffix('.png'), dpi=340)
+    plt.close(fig)
+
+
+def title(ax, letter, text):
+    ax.set_title(f'({letter})  {text}', loc='left', fontsize=9, weight='bold', pad=6)
+
+
+def rates(ax, x, paths, arm, marks=False):
+    color = COLORS[arm]
+    for y in paths:
+        ax.plot(x, y, color=color, alpha=.24, lw=.46)
+    line, = ax.plot(x, paths.mean(axis=0), lw=1.35, color=color,
+                    ls='-' if arm != 'sqrt32' else (0, (3.4, 1.4)),
+                    marker='o' if marks else None, ms=2.9, markevery=5, label=LABELS[arm])
+    return line
+
+
+def fixed_panel():
+    data = resnet()
+    fig = plt.figure(figsize=(WIDTH, 2.13))
+    a = fig.add_axes([.09, .215, .348, .657])
+    b = fig.add_axes([.635, .215, .34, .657])
+    title(a, 'a', 'Learning-rate schedules')
+    title(b, 'b', 'Storage and final loss')
+    a.set(yscale='log', xlim=(0, 20.25), ylim=(.032, 1.1), xticks=range(0, 21, 5),
+          xlabel='Epoch', ylabel=r'Learning rate  ($\times\,10^{-4}$)')
+    a.set_yticks([.05, .1, .2, .5, 1], ['0.05', '0.1', '0.2', '0.5', '1'])
+    a.yaxis.set_minor_locator(NullLocator())
+    b.set(xscale='log', xlim=(11, 280000), ylim=(.869, .936), yticks=[.87, .89, .91, .93],
+          xlabel='Additional optimizer state (log scale)', ylabel='Test cross-entropy')
+    b.set_xticks([data[v][1] / 1024 for v in ('sqrt1', 'sqrt32', 'full')], ['39.2 KiB', '1.22 MiB', '85.3 MiB'])
+    b.xaxis.set_minor_locator(NullLocator())
+    b.grid(axis='y', color=SOFT, lw=.37)
+    for arm, (lr, state, loss) in data.items():
+        c = COLORS[arm]
+        rates(a, np.arange(21), lr * 1e4, arm, marks=True)
+        a.annotate(LABELS[arm], (20, lr[:, -1].mean() * 1e4), xytext=(5, 0),
+                   textcoords='offset points', va='center', color=c, fontsize=9)
+        x = state / 1024
+        b.plot([x, x], loss, lw=.8, color=c)
+        b.plot(x, loss[0], 'o', ms=3.5, mec=c, mfc='white', mew=.9)
+        b.plot(x, loss[1], 'o', ms=3.5, mec=c, mfc=c, mew=.7)
+        for side in (-1, 1):
+            b.annotate('', (x, np.mean(loss)), xytext=(side * 7.5, 0), textcoords='offset points',
+                       arrowprops=dict(arrowstyle='-', color=c, lw=1.4, shrinkA=0, shrinkB=2.8))
+        b.annotate(LABELS[arm], (x, max(loss)), xytext=(0, 6), ha='center',
+                   textcoords='offset points', color=c, fontsize=9)
+    save(fig, 'fixed-panel')
+
+
+def transfer():
+    data = panels()
+    fig = plt.figure(figsize=(WIDTH, 2.52))
+    a = fig.add_axes([.092, .19, .337, .696])
+    b = fig.add_axes([.645, .19, .336, .696])
+    title(a, 'a', 'Cheetah Run')
+    title(b, 'b', 'Held-out widths')
+    case = data['cheetah_run', 'xraw', .5]
+    n, k, fit = case['n'], case['k'], case['fit']
+    a.set(xscale='log', yscale='log', xlabel=r'Actor parameters $n$', ylabel=r'Minimum tested budget $k_\star$',
+          xlim=(n[0] / 1.28, n[-1] * 1.28), ylim=(530, 18000))
+    a.set_xticks([2000, 10000, 50000, 250000], ['2k', '10k', '50k', '250k'])
+    a.set_yticks([1000, 2000, 4000, 8000, 16000], ['1k', '2k', '4k', '8k', '16k'])
+    a.yaxis.set_minor_locator(NullLocator())
+    a.xaxis.set_minor_locator(NullLocator())
+    a.plot(n, case['c'] * np.sqrt(n), lw=1.15, color=BLUE, label=rf'${case["c"]:.2f}\sqrt{{n}}$')
+    a.plot(n[:fit], k[:fit], 'o', ms=5, mfc='white', mec=INK, mew=1, label='Calibration')
+    a.plot(n[fit:], k[fit:], 'o', ms=5.6, mfc=BLUE, mec='white', mew=.65, label='Held out')
+    a.legend(loc='lower right', handlelength=1.7, handletextpad=.45, borderaxespad=.2, labelspacing=.3)
+    b.set(xscale='log', xlim=(.32, 5.3), ylim=(-.55, 7.92), xlabel=r'Measured $k_\star$ / predicted $k_\star$')
+    b.axvspan(.8, 1.25, color='#e5edf6', lw=0)
+    b.axvline(1, color=BLUE, lw=.68, ls=(0, (2, 1.6)))
+    b.axhline(2.65, color=SOFT, lw=.6)
+    b.spines['left'].set_visible(False)
+    b.set_xticks([.5, 1, 2, 4], ['0.5', '1', '2', '4'])
+    b.xaxis.set_minor_locator(NullLocator())
+    tasks = [('cartpole_swingup', 'Cartpole Swingup'), ('cartpole_swingup_sparse', 'Cartpole Sparse'),
+             ('reacher_easy', 'Reacher Easy'), ('cheetah_run', 'Cheetah Run'), ('walker_walk', 'Walker Walk')]
+    cases = [(task, .5, label) for task, label in tasks] + [
+        ('resnet', eps, f'ResNet  {eps:.2f}') for eps in (.25, .50, 1.)]
+    y = [7.4, 6.4, 5.4, 4.4, 3.4, 2, 1, 0]
+    b.set_yticks(y, [label for _, _, label in cases])
+    b.tick_params(axis='y', length=0, pad=5)
+    for pos, (task, eps, _) in zip(y, cases, strict=True):
+        ratios = data[task, 'xraw', eps]['ratio']
+        yy = pos + np.linspace(.24, -.24, len(ratios))
+        b.plot(ratios, yy, lw=.72, color=RULE)
+        for i, (r, h) in enumerate(zip(ratios, yy, strict=True)):
+            b.plot(r, h, 'o', ms=4.1, mew=.9, mec=BLUE, mfc=BLUE if i == len(yy) - 1 else 'white')
+    save(fig, 'transfer')
+
+
+def precision():
+    data = dense()
+    fig = plt.figure(figsize=(WIDTH, 2.39))
+    a = fig.add_axes([.084, .185, .318, .704])
+    b = fig.add_axes([.636, .185, .348, .704])
+    title(a, 'a', r'Uniform sampling at $\sqrt{n}$')
+    title(b, 'b', r'Contributions to $\beta$')
+    a.set(xscale='log', yscale='log', xlim=(315, 1.85e7), ylim=(1, 225),
+          xlabel=r'Parameters $n$', ylabel=r'Relative RMS error $\varepsilon$')
+    a.xaxis.set_major_locator(FixedLocator([1e3, 1e4, 1e5, 1e6, 1e7]))
+    a.set_yticks([1, 3, 10, 30, 100], ['1', '3', '10', '30', '100'])
+    a.yaxis.set_minor_locator(NullLocator())
+    a.xaxis.set_minor_locator(NullLocator())
+    names = ('Fashion', 'CIFAR', 'Actor', 'Critic')
+    for network, label, c, mk in zip(NETWORKS, names, (INK, BLUE, RUST, '#08766e'), 'os^D', strict=True):
+        n, err = data[network]['n'], data[network]['error']
+        a.plot(n, err, color=c, lw=1.05)
+        a.plot(n[:-1], err[:-1], mk, ms=3.35, color=c, mew=.45)
+        a.plot(n[-1], err[-1], mk, ms=4.3, mfc='white', mec=c, mew=1)
+        shift = (4, -7) if network == 'actor' else (4, 0)
+        a.annotate(label, (n[-1], err[-1]), xytext=shift, textcoords='offset points',
+                   va='center', color=c, annotation_clip=False, fontsize=7.6)
+    b.set(xlim=(0, 1.32), ylim=(-.58, 4.26), xlabel=r'Decay exponent in $q\,\propto\,n^{-\beta}$')
+    b.set_xticks([0, .25, .5, .75, 1, 1.25], ['0', '0.25', '0.5', '0.75', '1', '1.25'])
+    b.set_yticks(range(3, -1, -1), names)
+    b.tick_params(axis='y', length=0, pad=4)
+    b.spines['left'].set_visible(False)
+    left = np.zeros(4)
+    for values, label, color in zip(np.array([data[s]['slopes'] for s in NETWORKS]).T,
+                                    ('Support', 'Magnitude', 'Cancellation'),
+                                    ('#ccd6e2', '#6692bd', '#173b64'), strict=True):
+        b.barh(range(3, -1, -1), values, left=left, height=.54, color=color,
+               edgecolor='white', linewidth=.5, label=label)
+        left += values
+    b.vlines(.5, -.57, 3.53, colors='white', lw=1.3)
+    b.vlines(.5, -.57, 3.53, colors=INK, linestyles=(0, (2, 1.5)), lw=.7)
+    b.legend(loc='upper right', ncol=3, borderaxespad=0, borderpad=0, columnspacing=.92,
+             fontsize=7.05, handlelength=.85, handletextpad=.35)
+    save(fig, 'precision')
+
+
+def schedules(data):
+    fig, axes = plt.subplots(1, 4, figsize=(WIDTH, 1.96))
+    fig.subplots_adjust(left=.077, right=.987, top=.725, bottom=.242, wspace=.34)
+    for ax, name, label, letter in zip(axes, NETWORKS, TITLES, 'abcd', strict=True):
+        title(ax, letter, label)
+        ax.axhline(1, color=RULE, ls=(0, (2, 2)), lw=.55)
+        lines = []
+        for arm in VARIANTS:
+            lr = data[name, arm]['lr']
+            x = np.arange(1, lr.shape[1] + 1) / 1000
+            lines.append(rates(ax, x, lr / lr[:, :1], arm))
+        ax.set(xlim=(0, x[-1]), xticks=np.linspace(0, x[-1], 4 if x[-1] < 20 else 5))
+        ax.set_ylim(*{'fashion': (.1, 1.22), 'cifar': (.31, 1.26), 'actor': (.78, 2.08), 'critic': (.6, 1.23)}[name])
+        ax.set_yticks({'fashion': [.2, .6, 1], 'cifar': [.4, .7, 1], 'actor': [1, 1.5, 2],
+                       'critic': [.6, .8, 1, 1.2]}[name])
+    axes[0].set_ylabel(r'Relative rate $\alpha_t\,/\,\alpha_0$')
+    fig.legend(lines, [h.get_label() for h in lines], loc='upper center', bbox_to_anchor=(.53, 1.005),
+               ncol=3, handlelength=2.2, fontsize=8.6, borderpad=0, columnspacing=2.1, handletextpad=.6)
+    fig.text(.53, .028, 'Optimizer updates (thousands)', ha='center')
+    save(fig, 'schedules')
+
+
+def paired_effects(data):
+    fig, axes = plt.subplots(1, 3, figsize=(WIDTH, 1.68))
+    fig.subplots_adjust(left=.07, right=.983, top=.834, bottom=.204, wspace=.36)
+    tasks = [('fashion', 'Fashion-MNIST', [-6, -4, -2, 0]), ('cifar', 'CIFAR-10', [-1, -.5, 0, .5]),
+             ('actor', 'Walker Walk', [-40, 0, 40, 80])]
+    for ax, (network, label, ticks), letter in zip(axes, tasks, 'abc', strict=True):
+        title(ax, letter, label)
+        base = data[network, 'full']['score']
+        delta = np.stack([data[network, arm]['score'] - base for arm in VARIANTS[1:]])
+        if network != 'actor':
+            delta *= 100
+        ax.axhline(0, color=RULE, lw=.65, ls=(0, (3, 2)))
+        jitter = np.linspace(-.046, .046, 4)
+        ax.plot([jitter, 1 + jitter], delta, lw=.66, color='#b6bec7')
+        for j, arm in enumerate(VARIANTS[1:]):
+            color = COLORS[arm]
+            ax.plot(j + jitter, delta[j], 'o', mec=color, mew=.85, mfc='white', ms=3.9)
+            avg = delta[j].mean()
+            side = -1 if j == 0 else 1
+            x = j + side * .17
+            ax.plot(x, avg, 'D', color=color, ms=4)
+            ax.annotate(f'{avg:+.2f}'.replace('-', '−'), (x, avg), xytext=(side * 4, 0),
+                        textcoords='offset points', ha='right' if j == 0 else 'left',
+                        va='center', color=color, fontsize=7.45)
+        ax.set_xlim(-.78, 1.78)
+        ax.set_ylim(ticks[0] - .15 * (ticks[1] - ticks[0]), ticks[-1] + .23 * (ticks[1] - ticks[0]))
+        ax.set_yticks(ticks)
+        ax.set_xticks([0, 1], [LABELS[a] for a in VARIANTS[1:]], fontsize=9)
+        ax.tick_params(axis='x', length=0, pad=4)
+        ax.spines['bottom'].set_visible(False)
+        ax.set_ylabel('Δ return' if network == 'actor' else 'Δ accuracy (pp)')
+    save(fig, 'paired-effects')
+
+
+if __name__ == '__main__':
+    fixed_panel()
+    transfer()
+    precision()
+    study = live()
+    schedules(study)
+    paired_effects(study)
