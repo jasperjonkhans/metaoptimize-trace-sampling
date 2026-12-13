@@ -2,7 +2,7 @@
 
 Jasper Jonkhans · Research exposé · Paper in progress
 
-[Paper (PDF, 5 pages)](paper.pdf) · [Paired training results](#4-when-the-sample-controls-learning) · [Data and reproduction](#data-and-reproduction)
+[Paired training results](#4-when-the-sample-controls-learning) · [Data and reproduction](#data-and-reproduction)
 
 **Abstract.** I trained a CIFAR-10 ResNet-18 with **3,343 sensitivity traces for 11,173,962 parameters**. This is exactly $\lceil\sqrt n\rceil$, or 0.030% of the coordinates. The sample controlled the learning rate for all 10,000 updates. Final test loss was lower than with the full trace on both paired seeds. In a separate four-seed WRN-16 experiment, I kept the traces dense and sampled 1,901 terms per update. Mean test accuracy fell by 0.35 percentage points despite a large change in the learning-rate schedule.
 
@@ -98,7 +98,7 @@ The evidence supports square-root sampling as a practical budget for specific le
 
 ## Data and reproduction
 
-The [paper](paper.pdf) gives the estimator, training protocols, exact error inversion and held-out comparisons. The [data directory](data/) contains the numerical inputs to the figures. Training code and checkpoints are not required to reproduce the plots.
+The [data directory](data/) contains the numerical inputs to the figures. Training code and checkpoints are not required to reproduce the plots.
 
 - Run `python results.py` to reconstruct the common budgets, check frozen predictions against calibration-only fits and compute paired outcomes. Run `python figures.py` for the five paper figures and `python plot_xraw.py` for the two per-seed supplements. Both write vector PDFs and GitHub PNGs. Tested with Python 3.12, NumPy 2.4.6 and Matplotlib 3.11.2. The plots use Liberation Sans and STIX math.
 - Run `latexmk -xelatex paper.tex` with STIX Two Text and STIX Two Math installed to build the [paper source](paper.tex).
