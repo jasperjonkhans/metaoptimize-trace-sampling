@@ -8,7 +8,9 @@ The unit of replication is one training seed. Different samples, grid points and
 
 ## Error at a fixed budget
 
-[ResNet-18 measurements](resnet.csv.gz) · [Budget shares](../figures/budget-share.pdf) · [PPO actor measurements](actors.csv.gz)
+[ResNet-18 measurements](resnet.csv.gz) · [Uniform error curves](../figures/uniform-error.pdf) · [First 1%](../figures/uniform-detail.pdf) · [Threshold comparison](../figures/budget-share.pdf) · [PPO actor measurements](actors.csv.gz)
+
+The opening plot shows the three uniform sampling curves for each ResNet width on shared linear axes. The vertical guides mark $k=\sqrt n$ and $k=n^{3/4}$. The first 1% of the horizontal range contains the square-root budget at every width. The detail view expands that region without changing the vertical scale. Neither plot measures storage or shows the paths of the sampled optimizer.
 
 On CIFAR-10 the dense optimizer ran for 10,000 updates per seed. I recorded 400 pre-update observations at indices 0, 25, ..., 9,975. Each method used three independent draws of a fixed panel of coordinates per seed. Different budgets within one draw share coordinates. For budget $k$ and seed $s$, the reported NRMSE is
 

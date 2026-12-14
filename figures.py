@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, NullLocator
 import numpy as np
 
-from results import ROOT, NETWORKS, VARIANTS, controlled, dense, live, panels, resnet
+from results import DATA, ROOT, NETWORKS, VARIANTS, controlled, dense, live, panels, read, resnet
 
 BG, INK = '#0d1117', '#f0f6fc'
 BLUE, RUST, GREEN = '#66baff', '#ffb56b', '#64d8bc'
@@ -49,6 +49,39 @@ def rates(ax, x, paths, arm, marks=False):
                     ls='-' if arm != 'sqrt32' else (0, (3.4, 1.4)),
                     marker='o' if marks else None, ms=2.9, markevery=5, label=LABELS[arm])
     return line
+
+
+def uniform_error(rows, end, name):
+    models = sorted({(int(r['width']), int(r['n'])) for r in rows})
+    fig, grid = plt.subplots(2, 5, figsize=(WIDTH, 3.52), sharex=True, sharey=True)
+    fig.subplots_adjust(left=.085, right=.98, bottom=.144, top=.781, wspace=.27, hspace=.66)
+    for ax, (width, n) in zip(grid.flat, models, strict=True):
+        part = [r for r in rows if int(r['n']) == n]
+        ax.set_title(f'Width {width}', loc='left', fontsize=8.4, weight='bold', pad=13)
+        ax.text(0, 1.053, f'n = {n:,}', transform=ax.transAxes, fontsize=7.1, color=MUTED)
+        ax.grid(axis='y')
+        ax.spines[['left', 'bottom']].set_visible(False)
+        ax.tick_params(length=0, labelsize=6.9, pad=3)
+        ax.set_yticks(range(0, 126, 25))
+        ax.set_ylim(-2, 140)
+        ax.set_xticks([0, end / 2, end], ['0%', f'{end / 2:g}%', f'{end}%'])
+        ax.set_xlim(-.025 * end, 1.035 * end)
+        for p, label, style in [(.5, r'$\sqrt{n}$', (0, (1, 1.8))), (.75, r'$n^{3/4}$', (0, (4, 2)))]:
+            position = 100 * n**(p - 1)
+            if position <= end:
+                ax.axvline(position, color=MUTED, lw=.66, ls=style, label=label)
+        for seed, color in zip((11, 22, 33), (BLUE, RUST, GREEN), strict=True):
+            curve = sorted((int(r['budget']), float(r['nrmse'])) for r in part if int(r['seed']) == seed)
+            assert len(curve) == 128 and curve[-1][0] == n
+            k, error = np.array(curve).T
+            ax.plot(100 * k / n, error, lw=.85, marker='.', ms=1.8, mew=0, color=color, label=f'Seed {seed}')
+    fig.text(.085, .95, 'CIFAR-10   /   Uniform sampling', fontsize=9.6, va='center', weight='bold')
+    lines = grid[0, 0].lines
+    fig.legend(handles=[*lines[-3:], *lines[:-3]], loc='center right', bbox_to_anchor=(.996, .95),
+               ncols=5, handlelength=1.28, fontsize=7.6, handletextpad=.4, columnspacing=.94)
+    fig.text(.012, .462, 'NRMSE', rotation=90, va='center', color=MUTED)
+    fig.text(.535, .022, 'Share of weights sampled', ha='center', color=MUTED)
+    save(fig, name)
 
 
 def budget_shares(data):
@@ -307,6 +340,9 @@ def paired_effects(data):
 
 if __name__ == '__main__':
     grids = panels()
+    uniform = [r for r in read(DATA / 'resnet.csv.gz') if r['method'] == 'global_uniform']
+    uniform_error(uniform, 100, 'uniform-error')
+    uniform_error(uniform, 1, 'uniform-detail')
     budget_shares(grids)
     resnet_schedules()
     scaling(grids)

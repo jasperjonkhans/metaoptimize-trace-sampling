@@ -2,17 +2,15 @@
 
 Jasper Jonkhans · Research exposé - paper in progress · [Implementation](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py) · [Data and methods](data/)
 
-**Do we need the entire training gradient to estimate the meta-gradient of a learning rate reliably?**
+I trained a CIFAR-10 ResNet-18 with **5,333 sensitivity traces for 11,173,962 weights**. My variant of [MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) uses the full gradient to update the weights, but only a fixed uniform sample to adapt the learning rate.
 
-I built a sampling variant of [MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) and tested it on CIFAR-10 with Lion for both the weight and learning-rate updates. The weight update still uses the full gradient. I sample only the terms in the inner product that sets the next learning rate.
+With Lion for both updates, the [extra optimizer state](#trace-storage-and-training-loss) fell from 89,391,708 to 64,004 bytes, a **99.93% reduction**. After 10,000 updates, mean test cross-entropy was 0.8572 with sampling and 0.9037 with the full trace. The sampled runs finished with lower loss in all three pairs.
 
-On the largest ResNet-18, with 21.1 million weights, my estimator (Xraw) reached a relative RMS error below 0.50 with **10.3% of the coordinates**. Uniform sampling took 42.6%. At the stricter target of 0.25, the two figures were 24.1% and 75.2%.
+How accurately does a sample recover the meta-gradient itself? I measured this separately on ten ResNet-18 widths, keeping the full trace in control of training.
 
-![Across ten ResNet-18 widths, sampling by tensor (Xraw) consistently needs a smaller share of the weights than uniform sampling at both error targets.](figures/budget-share.png)
+![Uniform sampling error against the share of weights sampled, on linear axes for ten ResNet-18 widths and three seeds. The steepest change occurs near zero.](figures/uniform-error.png)
 
-*Each point shows the smallest of 128 sample sizes that met the target on all three seeds. I compared both estimators against the same full meta-gradient at 400 steps per run. NRMSE is the RMS error divided by the RMS of that reference. Always predicting zero scores 1.* [Measurements](data/resnet.csv.gz)
-
-In a separate ResNet-18 experiment, I let a fixed uniform sample of [5,333 out of 11,173,962 traces](#trace-storage-and-training-loss) set the learning rate. That cut additional optimizer state by 99.93% and gave lower final test loss than the full trace on all three paired seeds, even though the learning rates took different paths.
+*The horizontal axis measures the fraction of weights sampled, not memory use. Each curve covers 128 sample sizes. NRMSE is the RMS estimation error divided by the RMS of the full meta-gradient.* [Zoom into the first 1%](figures/uniform-detail.png) · [Measurements](data/resnet.csv.gz)
 
 ## What determines the sample size?
 
