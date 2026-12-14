@@ -1,106 +1,107 @@
 # Square-root sampling for adaptive learning rates
 
-Jasper Jonkhans · Research exposé · Paper in progress
+Jasper Jonkhans · Research exposé - paper in progress · [Implementation](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py) · [Data and methods](data/)
 
-[Paired training results](#4-when-the-sample-controls-learning) · [Data and reproduction](#data-and-reproduction)
+**Do we need the entire training gradient to estimate the meta-gradient of a learning rate reliably?**
 
-**Abstract.** I trained a CIFAR-10 ResNet-18 with **3,343 sensitivity traces for 11,173,962 parameters**. This is exactly $\lceil\sqrt n\rceil$, or 0.030% of the coordinates. The sample controlled the learning rate for all 10,000 updates. Final test loss was lower than with the full trace on both paired seeds. In a separate four-seed WRN-16 experiment, I kept the traces dense and sampled 1,901 terms per update. Mean test accuracy fell by 0.35 percentage points despite a large change in the learning-rate schedule.
+I built a sampling variant of [MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) and tested it on CIFAR-10 with Lion for both the weight and learning-rate updates. The weight update still uses the full gradient. I sample only the terms in the inner product that sets the next learning rate.
 
-Can a square-root rule also predict the sample size needed to estimate the meta-gradient accurately? On Cheetah Run, a rule fitted to three small actors predicted the required budget at two unseen widths to within a factor of 1.11. The other four control tasks failed the same test.
+On the largest ResNet-18, with 21.1 million weights, my estimator (Xraw) reached a relative RMS error below 0.50 with **10.3% of the coordinates**. Uniform sampling took 42.6%. At the stricter target of 0.25, the two figures were 24.1% and 75.2%.
 
-## 1. Training with a fixed set of traces
+![Across ten ResNet-18 widths, sampling by tensor (Xraw) consistently needs a smaller share of the weights than uniform sampling at both error targets.](figures/budget-share.png)
 
-[MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) can adapt a single learning rate by tracking how each weight responds to its logarithm. The controller needs one number: the inner product of that sensitivity trace $h_t$ and the current training gradient $g_t$.
+*Each point shows the smallest of 128 sample sizes that met the target on all three seeds. I compared both estimators against the same full meta-gradient at 400 steps per run. NRMSE is the RMS error divided by the RMS of that reference. Always predicting zero scores 1.* [Measurements](data/resnet.csv.gz)
 
-I use a stratified estimator, *Xraw*. Each parameter tensor receives a quota $k_j$ based on its size and first gradient. I draw $k_j$ of its $n_j$ coordinates uniformly without replacement, store their indices and update only those traces. The same coordinates stay in the panel throughout training.
+In a separate ResNet-18 experiment, I let a fixed uniform sample of [5,333 out of 11,173,962 traces](#trace-storage-and-training-loss) set the learning rate. That cut additional optimizer state by 99.93% and gave lower final test loss than the full trace on all three paired seeds, even though the learning rates took different paths.
 
-$$
-G_t=\sum_{i=1}^{n}h_{ti}g_{ti},\qquad
-\widehat G_t=\sum_j\frac{n_j}{k_j}\sum_{i\in S_j}h_{ti}g_{ti},\qquad
-\sum_j k_j=\lceil C\sqrt n\rceil.
-$$
+## What determines the sample size?
 
-The raw estimate drives Meta-Lion. At fixed $C$, the stored traces and indices take $O(\sqrt n)$ space. All weights still learn. Backpropagation and base Lion momentum remain dense.
-
-![ResNet-18 learning rates diverge most at the smaller budget, yet its two final test losses are lower. Extra state ranges from 39.2 KiB to 85.3 MiB.](figures/fixed-panel.png)
-
-*Figure 1. CIFAR-10 ResNet-18, seeds 1 and 2.* Thin curves show individual seeds; heavy curves show their mean. Open and filled circles identify the seeds on the right. Horizontal marks show mean loss. [Vector figure](figures/fixed-panel.pdf) · [Epoch measurements](resnet-xraw-epochs.csv)
-
-| Controller | Stored traces | Extra optimizer state | Test CE, seed 1 | Test CE, seed 2 | Schedule MSE vs. Full |
-|:--|--:|--:|--:|--:|--:|
-| Full trace | 11,173,962 | 89,391,708 B | 0.8860 | 0.9161 | 0 |
-| Xraw, √n | 3,343 | 40,124 B | 0.8815 | 0.8788 | 4.40 × 10⁻¹⁰ |
-| Xraw, 32√n | 106,968 | 1,283,624 B | 0.9190 | 0.9116 | 9.73 × 10⁻¹² |
-| Fixed-rate Lion | 0 | 0 B | 0.7786 | 0.7650 | n/a |
-
-Increasing the sample cut the mean squared deviation from the full learning-rate schedule by a factor of 45, yet raised test loss on both seeds. Fixed-rate Lion had the lowest loss. State counts refer to persistent optimizer tensors beyond base Lion in these implementations, including indices, not total GPU memory. The schedule comparison uses 20 matched epoch ends per seed. The wider sweep included 64√n and 128√n; one 128√n fit did not finish.
-
-Per-seed training loss, test loss and learning rates: [Xraw at √n](figures/xraw-1sqrt.pdf) · [Xraw at 32√n](figures/xraw-32sqrt.pdf)
-
-## 2. Predicting a budget at unseen widths
-
-Here the full optimizer controls training. Sampled panels observe the same gradients without changing the model. I measured the normalized RMS error (NRMSE) of the signed sum, averaging squared errors over three fixed panels per seed. The target budget is the smallest **tested** value that meets the threshold on all three seeds. Predicting zero throughout scores 1.
-
-I fitted five powers, $k=cn^p$ with $p\in\lbrace 0,1/4,1/2,3/4,1\rbrace$, then froze their predictions before training wider models. To win, a rule had to minimize RMS log error and come within a factor of 1.25 at every held-out width. It also had to win when the preceding grid points replaced the measured minima.
-
-![The Cheetah square-root forecast tracks both held-out widths. Other tasks range from a 2.67-fold overprediction to a 4.57-fold underprediction.](figures/transfer.png)
-
-*Figure 2. Xraw budget forecasts.* Each row on the right shows observed divided by predicted budgets. Filled points mark the largest held-out widths. The shaded interval is 0.8 to 1.25. Actor rows use NRMSE ≤ 0.50; ResNet labels give the threshold. [Vector figure](figures/transfer.pdf) · [Frozen predictions](data/panel-forecasts.csv)
-
-On **Cheetah Run**, the fit $22.35\sqrt n$ predicted 5,995 and 11,720 coordinates. The first passing budgets were 6,650 and 12,649. Cheetah was the only one of five PPO tasks to pass the primary exponent test.
-
-A fixed budget can still cover many tasks even if it does not predict the minimum. At 32√n, Xraw reached NRMSE ≤ 0.50 on **22 of 25** actor and width combinations, compared with 8 of 25 for global uniform sampling. All three Xraw misses were Walker actors. At √n neither estimator met the target in any of the 25 cases.
-
-Stratification reduced the smallest passing budget in all 25 comparisons. The median ratio of uniform to Xraw budgets was 6.18. These are estimation tests, not returns from sampled policies.
-
-For CIFAR-10 ResNet-18, the square-root rule underestimated the required budget at all three held-out widths at the primary threshold of 0.50. It won at the looser threshold of 1.00. At 0.25, the winning power was ¾.
-
-## 3. When square-root scaling follows from the data
-
-For a fixed trajectory, write $x_{ti}=h_{ti}g_{ti}$. The quantity $q$ measures how much of the coordinate energy survives summation. With nonzero signal energy and global uniform sampling without replacement, the relative mean squared error is exactly:
+A sensitivity trace $H_i$ estimates how weight $i$ responds to a change in the log learning rate. Just before each update, I multiply the Hessian-free trace by the current loss gradient $g_i$. The full meta-gradient $G$ is the signed sum of these products:
 
 $$
-q=\frac{\sum_t G_t^2}{n\sum_{t,i}x_{ti}^2},\qquad
-\varepsilon^2(k)=\frac{n-k}{k(n-1)}\frac{1-q}{q}.
+c_i=H_i g_i,\qquad G=\sum_i c_i,\qquad L=\sum_i |c_i|,\qquad B=\sum_i c_i^2.
 $$
 
-For fixed positive error tolerance, $q=\Theta(n^{-1/2})$ implies $k_{\min}=\Theta(\sqrt n)$. One example has $n=d^2$ weights and $d$ equal, same-sign contributions per step. Then $q=1/d$ and the exact minimum is $\lceil n/[1+\varepsilon^2(d+1)]\rceil$. Concentration of magnitudes or cancellation between signs can make the same number of active weights much harder to sample.
+When $B\ne 0$, the signal fraction $q$ separates into an effective count and a cancellation term:
 
-![Uniform sampling error across seven widths. Support and magnitude dominate the Fashion result; cancellation dominates the CIFAR and Walker actor slopes.](figures/precision.png)
+$$
+n_{\mathrm{eff}}=\frac{L^2}{B},\qquad r=\frac{|G|}{L},\qquad q=\frac{G^2}{nB}=\frac{n_{\mathrm{eff}}}{n}r^2.
+$$
 
-*Figure 3. Uniform estimation on 84 dense training runs.* Open symbols mark the seventh, held-out size. The bars decompose the fitted decay of q over the first six sizes. The dashed line marks the square-root regime. [Vector figure](figures/precision.pdf) · [Per-seed moments](data/dense.csv)
+The effective count $n_{\mathrm{eff}}$ equals the number of nonzero terms when their magnitudes are equal. It falls when a few weights carry most of the magnitude. The ratio $r$ measures how much survives cancellation. It is 1 when all nonzero terms agree in sign and 0 when they cancel exactly.
 
-At the largest widths, achieving ε ≤ 0.50 required 96.76% of the Fashion-MNIST MLP, 46.08% of the CIFAR-10 WRN-16, 74.49% of the Walker actor and 20.90% of the critic. The uniform formula does not describe stratified Xraw. Nor does an error target specify which schedules learn well.
+On a fixed training path, draw a uniform subset $I$ of size $k$ without replacement. Then $\widehat G=(n/k)\sum_{i\in I}c_i$ is unbiased. For $n\ge 2$ and $G\ne 0$, we can solve exactly for the smallest $k$ that keeps the relative RMS error at or below a positive tolerance $\varepsilon$:
 
-## 4. When the sample controls learning
+$$
+\frac{\mathbb E[(\widehat G-G)^2]}{G^2}=\frac{n-k}{k(n-1)}\left(\frac1q-1\right),
+$$
 
-I paired 24 new training runs with 12 existing Full references. This time I drew a **fresh uniform sample before every update** and used its estimate for both the Meta-Lion direction and momentum. I retained all traces so a newly sampled coordinate had its complete history. This isolates the effect of noisy feedback; it does not save trace memory.
+$$
+k_{\min}(\varepsilon)=\max\left(1,\left\lceil\frac{n(1-q)}{1-q+(n-1)q\varepsilon^2}\right\rceil\right).
+$$
 
-![In four paired seeds, fresh sampling weakens the drop in both classifier rates and the rise in the Walker actor rate. Critic rates stay closer together.](figures/schedules.png)
+For example, suppose 100 of 10,000 weights contribute equally and with the same sign. At 20% relative RMS error, 1,985 samples suffice. Reverse the sign of 25 contributions and $n_{\mathrm{eff}}$ stays at 100, but $r$ halves. The budget rises to 4,994.
 
-*Figure 4. Applied learning rates relative to initialization.* Thin curves show seeds 11, 22, 33 and 44. Heavy curves are their means. All 804,000 pre-update rates enter the plots without temporal smoothing. [Vector figure](figures/schedules.pdf) · [Rate arrays](data/rates.npz)
+For a whole run, the same formulas hold with $q_{\mathrm{agg}}=\sum_t G_t^2/(n\sum_t B_t)$ in place of $q$. This avoids dividing by a near-zero meta-gradient at individual steps. Relative error is undefined if the signal vanishes throughout.
 
-Meta-Lion uses the sign of a mixture of the current estimate and momentum. On CIFAR-10, the excess of downward over upward rate changes was 36.64% of all observed transitions for Full and just 0.75% for √n. The sampled rate stayed near its starting value. With **1,901 of 3,611,539 terms per update**, mean test accuracy finished 0.35 percentage points below Full.
+## Xraw: sampling within tensors
 
-| Mean final performance, four paired seeds | Full | √n | 32√n |
-|:--|--:|--:|--:|
-| Fashion-MNIST, test accuracy | 88.66% | 84.42% | 86.40% |
-| CIFAR-10 WRN-16, test accuracy | 87.04% | 86.69% | 86.26% |
-| Walker Walk, deterministic return | 161.97 | 205.07 | 171.32 |
+A small tensor can contribute heavily to $G$ yet receive few samples in a global draw. My stratified estimator, Xraw, reserves up to two places per tensor, then allocates the remaining places using tensor size and the first gradient's squared norm. Within tensor $j$, I draw $k_j$ of its $N_j$ coordinates uniformly and keep those indices throughout training.
 
-![Paired differences against Full. At the square-root budget all four Walker returns improve and all four Fashion accuracies decline. CIFAR differences are less than one percentage point.](figures/paired-effects.png)
+$$
+\widehat G_{\mathrm{Xraw}}=\sum_j\frac{N_j}{k_j}\sum_{i\in I_j}c_i,\qquad \sum_j k_j=k.
+$$
 
-*Figure 5. Sampled minus Full.* Each line joins comparisons using the same reference seed. Diamonds show means. Walker uses five deterministic evaluation episodes per seed. [Vector figure](figures/paired-effects.pdf) · [Paired measurements](data/paired.csv)
+Because each tensor has a fixed quota, differences between tensor means no longer contribute to sampling variance. The remaining error depends on the spread *within* each tensor and the [allocation of samples](data/README.md#xraw-allocation-and-error).
 
-At √n, mean Walker return rose by 26.6%, with gains in all four pairs. Fashion-MNIST accuracy fell in every pair. Both Walker learning rates changed together, so the gain cannot be attributed to the actor alone. Increasing the budget brought the mean last rate closer to Full in all four networks, but improved the mean task score only on Fashion-MNIST.
+## How closely do the learning rates track the full trace?
 
-The evidence supports square-root sampling as a practical budget for specific learning problems. It does not establish a universal exponent for accurate meta-gradients. The next comparison needs a fixed-rate control and a validation-loss margin set before evaluating new widths. Four seeds at one width per task cannot establish equivalence.
+Meta-Lion changes the log learning rate by a fixed step in a direction set by the current estimate and momentum $z_t$:
 
-## Data and reproduction
+$$
+\log\alpha_{t+1}=\log\alpha_t-\eta\operatorname{sign}(0.9z_t+0.1\widehat G_t),\qquad z_{t+1}=0.99z_t+0.01\widehat G_t.
+$$
 
-The [data directory](data/) contains the numerical inputs to the figures. Training code and checkpoints are not required to reproduce the plots.
+An error in magnitude can leave the next rate unchanged if the mixture keeps its sign. It can still affect later decisions through momentum.
 
-- Run `python results.py` to reconstruct the common budgets, check frozen predictions against calibration-only fits and compute paired outcomes. Run `python figures.py` for the five paper figures and `python plot_xraw.py` for the two per-seed supplements. Both write vector PDFs and GitHub PNGs. Tested with Python 3.12, NumPy 2.4.6 and Matplotlib 3.11.2. The plots use Liberation Sans and STIX math.
-- Run `latexmk -xelatex paper.tex` with STIX Two Text and STIX Two Math installed to build the [paper source](paper.tex).
-- [Earlier paired endpoints](paired-endpoints.csv) include a fixed uniform rule with a different coefficient (about 1.60√n). Its geometric mean sampled/full loss ratios were 0.882 for teacher-student regression, 1.006 for a CIFAR CNN and 0.926 for ResNet-18. [Teacher-student Xraw observations](teacher-xraw.csv) measure error on a fixed path. Neither dataset is pooled with the new training runs.
-- [MetaOptimize, ICML 2025](https://proceedings.mlr.press/v267/sharifnassab25a.html) · [Dense optimizer revision](https://github.com/jasperjonkhans/MetaOptimize/tree/5e8c69304c979263d5e6daf223ad82c784ee7c2c) · [Fixed uniform implementation](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py)
+![At 32 and 64 times the square root of the parameter count, Xraw tracks the decline of the full learning rate much more closely than either small sample.](figures/resnet-rates.png)
+
+*ResNet-18, 11,173,962 weights. Lines show mean learning rates relative to initialization. Bands span the two paired seeds. The same full-trace reference appears in each panel.* [Epoch data](resnet-xraw-epochs.csv)
+
+At $64\sqrt n$, Xraw stored 1.91% of the traces. On [two dense reference runs](data/README.md#learning-rate-comparisons), the relative RMS error over possible samples was 1.58. Yet when Xraw controlled training, its rate differed from the full rate by a median of **9.9%** across 40 paired epoch ends. At $32\sqrt n$ the corresponding figures were 2.28 and 18.2%. At $\sqrt n$ the schedules diverged.
+
+In a separate four-seed experiment on Walker Walk, I [drew a fresh sample at each update](figures/schedules.png), keeping all traces to measure the error on the sampled optimizer's own path. For the critic, $\lceil\sqrt n\rceil=412$ terms gave an NRMSE of 5.36 but a median learning-rate gap of 8.7% relative to full training. The actor's gap was 32.4% under the same rule.
+
+## Trace storage and training loss
+
+With $m$ meta-parameters, the dense sensitivity matrix has $nm$ entries. Keeping the same $k$ rows throughout training takes $km$ entries plus $k$ indices. The Hessian-free recurrence can update each retained row directly from the corresponding weight step. For fixed $C$ and $k=\lceil C\sqrt n\rceil$, trace storage and trace work per update fall from $O(nm)$ to $O(m\sqrt n)$. Backpropagation and the $O(n)$ base Lion update remain dense.
+
+For scalar Lion + Lion, I used a [fixed uniform sample](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py) with $C=254/\sqrt{25348}\approx1.595$. I matched initialization and minibatch order within each pair. The table gives mean test cross-entropy after 10,000 updates, first for the original three seeds and then including two more.
+
+| CIFAR-10 ResNet-18 | Stored traces | Extra optimizer state | Test CE, seeds 1 to 3 | Test CE, seeds 1 to 5 |
+|:--|--:|--:|--:|--:|
+| Full trace | 11,173,962 | 89,391,708 B | 0.9037 | 0.9178 |
+| Uniform sample | 5,333 | 64,004 B | 0.8572 | 0.8504 |
+| Fixed-rate Lion | 0 | 0 B | 0.7803 | 0.7936 |
+
+The **99.93% reduction** counts persistent tensors beyond base Lion, including an unused second-moment buffer in the full implementation and indices in the sampled one. It is not a reduction in total GPU memory. Final test loss was lower with the sample than with the full trace in all five pairs. Fixed-rate Lion had the lowest loss. [Paired results](paired-endpoints.csv) · [Byte counts](data/README.md#storage-and-training-protocol)
+
+## When does a square-root budget suffice?
+
+For uniform sampling at fixed positive tolerance, the minimum grows at most as fast as $\sqrt n$ precisely when the effective count, discounted for cancellation, grows at least that fast:
+
+$$
+k_{\min}=O(\sqrt n)\quad\Longleftrightarrow\quad K=n_{\mathrm{eff}}r^2=\Omega(\sqrt n).
+$$
+
+If $K\sim D\sqrt n$, then $k_{\min}\sim\sqrt n/(D\varepsilon^2)$. The coefficient matters: halving the tolerated error quadruples the leading budget. A model with $n=d^2$ weights and one active row of $d$ equal, same-sign contributions has $K=d$. At $\varepsilon=0.50$ it needs about $4\sqrt n$ samples.
+
+![In linear regression the required uniform budget depends on how many coordinates contribute. On Cheetah Run the square-root fit to the first three actors predicts both larger budgets.](figures/root-law.png)
+
+*Left: median analytical minimum over eight seeds per size, at NRMSE 0.50. Right: first tested Xraw budget meeting the same target on all three seeds. The two filled points were held out.* [Controlled moments](data/controlled-moments.csv) · [Frozen predictions](data/panel-forecasts.csv)
+
+In the one-row regression experiment, contributions varied in magnitude. A budget of $6\sqrt n$ covered the analytical uniform minimum in all 80 runs. For Xraw on Cheetah Run, I fitted $22.35\sqrt n$ to three small PPO actors. It predicted 5,995 and 11,720 traces for the two larger actors. The first passing budgets were 6,650 and 12,649.
+
+Cheetah was the only one of five control tasks to pass the [held-out exponent test](figures/transfer.png). For ResNet-18, all ten observed Xraw minima at 0.50 were below $472\sqrt n$. That bound uses all ten widths. Fitting the first seven gave $291\sqrt n$, too small on all three held-out widths.
+
+A fixed budget can still work across tasks without predicting the minimum. At $32\sqrt n$, Xraw met the 0.50 target in **22 of 25** combinations of control task and actor width. Uniform sampling met it in 8.

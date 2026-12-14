@@ -23,18 +23,66 @@ def resnet():
     epochs = read(ROOT / 'resnet-xraw-epochs.csv')
     endpoints = read(ROOT / 'paired-endpoints.csv')
     curves = {}
-    for variant, arm in zip(VARIANTS, ('stock_full', 'xraw1', 'xraw32'), strict=True):
+    arms = {'full': 'stock_full', 'uniform': 'sqrt_anchor', 'sqrt1': 'xraw1', 'sqrt32': 'xraw32', 'sqrt64': 'xraw64'}
+    for variant, arm in arms.items():
         rows = sorted((r for r in epochs if r['arm'] == arm),
                       key=lambda r: (int(r['seed']), int(r['epoch'])))
         assert [(int(r['seed']), int(r['epoch'])) for r in rows] == [(s, i) for s in (1, 2) for i in range(21)]
         panel = sorted((r for r in endpoints if r['benchmark'] == 'cifar10-resnet18'
                         and r['arm'] == arm and r['seed'] in ('1', '2')), key=lambda r: r['seed'])
         state, = {int(r['extra_optimizer_tensor_bytes']) for r in panel}
+        n, = {int(r['parameters']) for r in panel}
+        k, = {int(r['trace_entries']) for r in panel + rows}
+        assert state == (8 * n + 12 if arm == 'stock_full' else 12 * k + 8)
         loss = np.array([float(r['test_ce']) for r in rows if r['epoch'] == '20'])
         np.testing.assert_allclose(loss, [float(r['final_test_loss']) for r in panel])
         rates = np.array([float(r['learning_rate']) for r in rows]).reshape(2, 21)
-        curves[variant] = rates, state, loss
+        curves[variant] = rates, state, loss, k
     return curves
+
+
+def reference_errors(fixed):
+    """Integrate over fixed draws on two separate dense paths, pooling squared errors."""
+    def error_sum(row, k):
+        # The archive uses population variances (divisor N, not N - 1).
+        n = int(row['n'])
+        assert 1 <= k <= n and n > 1
+        return float(row['sum_variance']) * n**2 * (n - k) / (k * (n - 1))
+
+    rows = read(DATA / 'resnet-moments.csv')
+    error2 = defaultdict(float)
+    signal2 = 0.
+    for seed in ('1', '2'):
+        total, = [r for r in rows if r['seed'] == seed and r['stratum'] == 'all']
+        parts = [r for r in rows if r['seed'] == seed and r['stratum'] != 'all']
+        n = int(total['n'])
+        assert sum(int(r['n']) for r in parts) == n == fixed['full'][3]
+        signal2 += float(total['signal2'])
+        uniform = fixed['uniform'][3]
+        assert uniform == np.ceil(254 * np.sqrt(n / 25348))
+        error2['uniform'] += error_sum(total, uniform)
+        for c in (1, 32, 64):
+            quotas = [int(r[f'k{c}']) for r in parts]
+            assert sum(quotas) == fixed[f'sqrt{c}'][3] == np.ceil(c * np.sqrt(n))
+            error2[f'sqrt{c}'] += sum(map(error_sum, parts, quotas))
+    return {arm: np.sqrt(err / signal2) for arm, err in error2.items()}
+
+
+def minimum_budget(n, q, eps):
+    return np.maximum(1, np.ceil(n * (1 - q) / (1 - q + (n - 1) * q * eps**2)))
+
+
+def controlled():
+    """Exact uniform minima for the three support patterns, not observed grid crossings."""
+    rows = read(DATA / 'controlled-moments.csv')
+    sizes = np.array(sorted({int(r['n']) for r in rows}))
+    budgets = {}
+    for pattern in ('coordinate', 'row', 'dense'):
+        k = np.array([[float(r['K_global']) for r in rows if r['method'] == pattern and int(r['n']) == n]
+                      for n in sizes])
+        assert k.shape == (10, 8)
+        budgets[pattern] = minimum_budget(sizes[:, None], k / sizes[:, None], .5)
+    return sizes, budgets
 
 
 def panels():
@@ -113,7 +161,7 @@ def dense():
         fit = np.polyfit(np.log(n[:-1]), np.log(error[:-1]), 1)
         forecast = float(r['prediction'])
         np.testing.assert_allclose(np.exp(np.polyval(fit, np.log(n[-1]))), forecast)
-        required = np.maximum(1, np.ceil(n * (1 - q) / (1 - q + (n - 1) * q * .5**2)))
+        required = minimum_budget(n, q, .5)
         larger = np.minimum(n, np.ceil(32 * np.sqrt(n)))
         error32 = np.sqrt((n - larger) / (larger * (n - 1)) * (1 / q - 1))
         result[name] = dict(n=n, error=error, error32=error32, slopes=slopes, forecast=forecast, fraction=required / n)
@@ -145,11 +193,31 @@ def live():
 
 
 if __name__ == '__main__':
+    assert minimum_budget(10000, .01, .2) == 1985 and minimum_budget(10000, .0025, .2) == 4994
     fixed = resnet()
-    for arm, (lr, state, loss) in fixed.items():
-        mse = np.mean((lr[:, 1:] - fixed['full'][0][:, 1:]) ** 2)
-        print(f'ResNet {arm:6}: {state:8} B, mean CE {loss.mean():.5f}, LR-MSE {mse:.4g}')
+    errors = reference_errors(fixed)
+    full = fixed['full'][0][:, 1:]
+    for arm, (lr, state, loss, k) in fixed.items():
+        mse = np.mean((lr[:, 1:] - full) ** 2)
+        gap = np.median(np.abs(lr[:, 1:] / full - 1))
+        print(f'ResNet {arm:7}: {k:8} traces, {state:8} B, mean CE {loss.mean():.5f}, LR-MSE {mse:.4g}, '
+              f'median gap {gap:.2%}, reference NRMSE {errors.get(arm, 0):.3f}')
+    endpoints = read(ROOT / 'paired-endpoints.csv')
+    for arm in ('stock_full', 'sqrt_anchor', 'fixed_lr'):
+        values = {int(r['seed']): float(r['final_test_loss']) for r in endpoints
+                  if r['benchmark'] == 'cifar10-resnet18' and r['arm'] == arm}
+        assert set(values) == {1, 2, 3, 4, 5}
+        losses = np.array([values[i] for i in range(1, 6)])
+        print(arm, 'mean CE on seeds 1 to 3 / 1 to 5:', losses[:3].mean(), losses.mean())
+    n, budgets = controlled()
+    print('Active row: largest exact k_min / sqrt(n)', np.max(budgets['row'] / np.sqrt(n[:, None])))
     transfer = panels()
+    for eps in (.5, .25):
+        for method in ('xraw', 'global_uniform'):
+            r = transfer['resnet', method, eps]
+            bound = np.max(r['k'] / np.sqrt(r['n']))
+            print(f'ResNet {method} at {eps}: {r["k"][-1]} / {r["n"][-1]} = {r["k"][-1]/r["n"][-1]:.2%}, '
+                  f'largest k_star / sqrt(n) = {bound:.3f}')
     for (task, method, eps), r in sorted(transfer.items()):
         if (method == 'xraw' and (eps == .5 or task == 'resnet')) or (method == 'row' and eps == .5):
             print(f'{task} ({eps:.2f}): c={r["c"]:.3f}, observed/predicted {r["ratio"].round(3)}, winner {r["winner"]}')
@@ -159,7 +227,9 @@ if __name__ == '__main__':
     for name, r in dense().items():
         print(f'{name:7} beta={sum(r["slopes"]):.3f}, forecast={r["forecast"]:.2f}, '
               f'held-out errors {r["error"][-1]:.2f}, {r["error32"][-1]:.2f}, k/n={r["fraction"][-1]:.2%}')
-    for (name, arm), r in live().items():
+    runs = live()
+    for (name, arm), r in runs.items():
         imbalance = -np.sign(np.diff(r['lr'], axis=1)).mean()
+        gap = np.abs(r['lr'] / runs[name, 'full']['lr'] - 1)
         print(f'{name:7} {arm:6} score={r["score"].mean():.6f}, down-up={imbalance:+.2%}, '
-              f'realized error={r["epsilon"]:.2f}')
+              f'realized error={r["epsilon"]:.2f}, median gap={np.median(gap):.2%}, within 10%={np.mean(gap <= .1):.2%}')

@@ -1,4 +1,4 @@
-"""Draw the five paper figures. Run with Python, NumPy and Matplotlib."""
+"""Render the exposé and supplementary figures from the released measurements."""
 
 import matplotlib as mpl
 mpl.use('Agg')
@@ -6,10 +6,11 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, NullLocator
 import numpy as np
 
-from results import ROOT, NETWORKS, VARIANTS, dense, live, panels, resnet
+from results import ROOT, NETWORKS, VARIANTS, controlled, dense, live, panels, resnet
 
-INK, BLUE, RUST = '#202731', '#1558a5', '#bb4d1f'
-RULE, SOFT = '#87919b', '#d2d7dd'
+BG, INK = '#0d1117', '#f0f6fc'
+BLUE, RUST, GREEN = '#66baff', '#ffb56b', '#64d8bc'
+MUTED, RULE, SOFT = '#b7c3d0', '#8696a9', '#303b49'
 COLORS = dict(zip(VARIANTS, (INK, BLUE, RUST), strict=True))
 LABELS = {'full': 'Full', 'sqrt1': r'$\sqrt{n}$', 'sqrt32': r'$32\sqrt{n}$'}
 TITLES = ('Fashion-MNIST', 'CIFAR-10', 'Walker actor', 'Walker critic')
@@ -18,12 +19,13 @@ mpl.rcParams.update({
     'font.family': 'sans-serif', 'font.sans-serif': ['Liberation Sans', 'DejaVu Sans'],
     'font.size': 8.5, 'mathtext.fontset': 'stix', 'pdf.fonttype': 42,
     'axes.spines.right': False, 'axes.spines.top': False, 'axes.linewidth': .55,
-    'axes.edgecolor': INK, 'text.color': INK, 'axes.labelcolor': INK,
-    'xtick.color': INK, 'ytick.color': INK, 'xtick.labelsize': 7.6, 'ytick.labelsize': 7.6,
+    'axes.edgecolor': RULE, 'text.color': INK, 'axes.labelcolor': MUTED,
+    'xtick.color': MUTED, 'ytick.color': MUTED, 'xtick.labelsize': 7.6, 'ytick.labelsize': 7.6,
     'xtick.major.size': 2.4, 'ytick.major.size': 2.4, 'xtick.major.pad': 2.3, 'ytick.major.pad': 2.3,
     'xtick.major.width': .5, 'ytick.major.width': .5, 'axes.labelpad': 3,
     'legend.frameon': False, 'legend.fontsize': 7.6, 'lines.solid_capstyle': 'round',
-    'axes.axisbelow': True, 'figure.facecolor': 'white', 'savefig.facecolor': 'white',
+    'axes.axisbelow': True, 'figure.facecolor': BG, 'savefig.facecolor': BG, 'axes.facecolor': BG,
+    'grid.color': SOFT, 'grid.linewidth': .48, 'legend.labelcolor': INK,
 })
 
 
@@ -42,11 +44,90 @@ def title(ax, letter, text):
 def rates(ax, x, paths, arm, marks=False):
     color = COLORS[arm]
     for y in paths:
-        ax.plot(x, y, color=color, alpha=.24, lw=.46)
+        ax.plot(x, y, color=color, alpha=.43, lw=.52)
     line, = ax.plot(x, paths.mean(axis=0), lw=1.35, color=color,
                     ls='-' if arm != 'sqrt32' else (0, (3.4, 1.4)),
                     marker='o' if marks else None, ms=2.9, markevery=5, label=LABELS[arm])
     return line
+
+
+def budget_shares(data):
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.48), sharey=True)
+    fig.subplots_adjust(left=.101, right=.916, bottom=.202, top=.762, wspace=.28)
+    for ax, eps in zip(axes, (.5, .25), strict=True):
+        ax.set_title(f'NRMSE ≤ {eps:.2f}', loc='left', fontsize=9.6, weight='bold', pad=7)
+        ax.set(xscale='log', xlim=(8.8e4, 2.25e7), ylim=(0, 104))
+        ax.set_xticks([1e5, 5e5, 2e6, 6e6, 21117282], ['100k', '500k', '2M', '6M', '21.1M'])
+        ax.xaxis.set_minor_locator(NullLocator())
+        ax.set_yticks(range(0, 101, 25), [f'{t}%' for t in range(0, 101, 25)])
+        ax.grid(axis='y')
+        ax.spines['left'].set_visible(False)
+        ax.tick_params(axis='y', length=0, pad=5)
+        for method, label, color, marker in [('xraw', 'Xraw', BLUE, 'o'), ('global_uniform', 'Uniform', RUST, 's')]:
+            r = data['resnet', method, eps]
+            share = 100 * r['k'] / r['n']
+            ax.plot(r['n'], share, color=color, lw=1.5, marker=marker, ms=4.4, mew=.7, mec=BG, label=label)
+            ax.annotate(f'{share[-1]:.1f}%', (r['n'][-1], share[-1]), xytext=(5, 0), textcoords='offset points',
+                        va='center', color=color, weight='bold', fontsize=8.4)
+    axes[0].set_ylabel('Share of weights sampled')
+    fig.text(.103, .933, 'CIFAR-10   /   ResNet-18', fontsize=10, weight='bold', va='center')
+    fig.legend(*axes[0].get_legend_handles_labels(), loc='center right', bbox_to_anchor=(.983, .933),
+               ncols=2, handlelength=1.9, fontsize=8.7, handletextpad=.6, columnspacing=1.5)
+    fig.text(.51, .028, 'Trainable weights  (log scale)', ha='center', color=MUTED)
+    save(fig, 'budget-share')
+
+
+def resnet_schedules():
+    data = resnet()
+    fig, axes = plt.subplots(1, 4, figsize=(WIDTH, 2.37), sharey=True)
+    fig.subplots_adjust(left=.095, right=.984, top=.695, bottom=.207, wspace=.16)
+    epochs = np.arange(21)
+    for ax, arm, name in zip(axes, ('uniform', 'sqrt1', 'sqrt32', 'sqrt64'),
+                             ('Uniform', r'Xraw, $\sqrt{n}$', r'Xraw, $32\sqrt{n}$', r'Xraw, $64\sqrt{n}$'), strict=True):
+        color = RUST if arm == 'uniform' else BLUE
+        ax.set_title(name, loc='left', weight='bold', color=color, fontsize=9.2, pad=16)
+        k = data[arm][3]
+        ax.text(0, 1.075, f'{k:,} traces', transform=ax.transAxes, fontsize=7.8, color=MUTED)
+        ax.set(yscale='log', xlim=(0, 20), ylim=(.032, 1.13), xticks=[0, 10, 20])
+        ax.set_yticks([.05, .1, .2, .5, 1], ['0.05', '0.1', '0.2', '0.5', '1'])
+        ax.yaxis.set_minor_locator(NullLocator())
+        ax.grid(axis='y')
+        ax.tick_params(axis='y', length=0, pad=5)
+        ax.spines['left'].set_visible(False)
+        for key, col in [(arm, color), ('full', INK)]:
+            lr = data[key][0] / data[key][0][:, :1]
+            ax.fill_between(epochs, lr.min(axis=0), lr.max(axis=0), color=col, alpha=.19, linewidth=0)
+            ax.plot(epochs, lr.mean(axis=0), lw=1.45 if key == arm else 1.06, color=col,
+                    ls='-' if key == arm else (0, (3, 1.9)))
+    axes[0].set_ylabel(r'Learning rate  $\alpha_t\,/\,\alpha_0$')
+    fig.text(.095, .944, 'CIFAR-10   /   ResNet-18', fontsize=10, weight='bold', va='center')
+    fig.legend([axes[0].lines[1], axes[0].lines[0], axes[1].lines[0]], ['Full trace', 'Uniform', 'Xraw'],
+               loc='center right', bbox_to_anchor=(.994, .944), ncols=3, handlelength=1.9,
+               fontsize=8.5, handletextpad=.55, columnspacing=1.3)
+    fig.text(.54, .024, 'Epoch', ha='center', color=MUTED)
+    save(fig, 'resnet-rates')
+
+
+def scaling(data):
+    n, budgets = controlled()
+    fig = plt.figure(figsize=(WIDTH, 2.51))
+    a = fig.add_axes([.087, .199, .305, .65])
+    b = fig.add_axes([.625, .199, .35, .65])
+    a.set_title('Uniform sampling  /  Linear regression', fontsize=9.2, loc='left', weight='bold', pad=10)
+    b.set_title('Xraw  /  Cheetah Run', fontsize=9.2, loc='left', weight='bold', pad=10)
+    a.set(xscale='log', yscale='log', xlim=(215, 18700), ylim=(1.75, 23500),
+          ylabel=r'Exact minimum $k_{\min}$', xlabel=r'Weights $n$')
+    a.set_xticks([256, 1024, 4096, 16384], ['256', '1,024', '4,096', '16,384'])
+    a.set_yticks([3, 30, 300, 3000], ['3', '30', '300', '3k'])
+    a.xaxis.set_minor_locator(NullLocator())
+    a.yaxis.set_minor_locator(NullLocator())
+    a.grid(axis='y')
+    for pattern, label, col in [('coordinate', 'One weight', MUTED), ('row', 'One row', RUST), ('dense', 'All', GREEN)]:
+        k = np.median(budgets[pattern], axis=1)
+        a.plot(n, k, 'o-', color=col, ms=3.5, mew=.55, mec=BG, lw=1.26)
+        a.annotate(label, (n[-1], k[-1]), xytext=(5, 0), textcoords='offset points', va='center', color=col, fontsize=8)
+    cheetah(b, data['cheetah_run', 'xraw', .5])
+    save(fig, 'root-law')
 
 
 def fixed_panel():
@@ -65,14 +146,15 @@ def fixed_panel():
     b.set_xticks([data[v][1] / 1024 for v in ('sqrt1', 'sqrt32', 'full')], ['39.2 KiB', '1.22 MiB', '85.3 MiB'])
     b.xaxis.set_minor_locator(NullLocator())
     b.grid(axis='y', color=SOFT, lw=.37)
-    for arm, (lr, state, loss) in data.items():
+    for arm in VARIANTS:
+        lr, state, loss, _ = data[arm]
         c = COLORS[arm]
         rates(a, np.arange(21), lr * 1e4, arm, marks=True)
         a.annotate(LABELS[arm], (20, lr[:, -1].mean() * 1e4), xytext=(5, 0),
                    textcoords='offset points', va='center', color=c, fontsize=9)
         x = state / 1024
         b.plot([x, x], loss, lw=.8, color=c)
-        b.plot(x, loss[0], 'o', ms=3.5, mec=c, mfc='white', mew=.9)
+        b.plot(x, loss[0], 'o', ms=3.5, mec=c, mfc=BG, mew=.9)
         b.plot(x, loss[1], 'o', ms=3.5, mec=c, mfc=c, mew=.7)
         for side in (-1, 1):
             b.annotate('', (x, np.mean(loss)), xytext=(side * 7.5, 0), textcoords='offset points',
@@ -82,14 +164,7 @@ def fixed_panel():
     save(fig, 'fixed-panel')
 
 
-def transfer():
-    data = panels()
-    fig = plt.figure(figsize=(WIDTH, 2.52))
-    a = fig.add_axes([.092, .19, .337, .696])
-    b = fig.add_axes([.645, .19, .336, .696])
-    title(a, 'a', 'Cheetah Run')
-    title(b, 'b', 'Held-out widths')
-    case = data['cheetah_run', 'xraw', .5]
+def cheetah(a, case):
     n, k, fit = case['n'], case['k'], case['fit']
     a.set(xscale='log', yscale='log', xlabel=r'Actor parameters $n$', ylabel=r'Minimum tested budget $k_\star$',
           xlim=(n[0] / 1.28, n[-1] * 1.28), ylim=(530, 18000))
@@ -98,11 +173,20 @@ def transfer():
     a.yaxis.set_minor_locator(NullLocator())
     a.xaxis.set_minor_locator(NullLocator())
     a.plot(n, case['c'] * np.sqrt(n), lw=1.15, color=BLUE, label=rf'${case["c"]:.2f}\sqrt{{n}}$')
-    a.plot(n[:fit], k[:fit], 'o', ms=5, mfc='white', mec=INK, mew=1, label='Calibration')
-    a.plot(n[fit:], k[fit:], 'o', ms=5.6, mfc=BLUE, mec='white', mew=.65, label='Held out')
+    a.plot(n[:fit], k[:fit], 'o', ms=5, mfc=BG, mec=INK, mew=1, label='Calibration')
+    a.plot(n[fit:], k[fit:], 'o', ms=5.6, mfc=BLUE, mec=BG, mew=.65, label='Held out')
     a.legend(loc='lower right', handlelength=1.7, handletextpad=.45, borderaxespad=.2, labelspacing=.3)
+
+
+def transfer(data):
+    fig = plt.figure(figsize=(WIDTH, 2.52))
+    a = fig.add_axes([.092, .19, .337, .696])
+    b = fig.add_axes([.645, .19, .336, .696])
+    title(a, 'a', 'Cheetah Run')
+    title(b, 'b', 'Held-out widths')
+    cheetah(a, data['cheetah_run', 'xraw', .5])
     b.set(xscale='log', xlim=(.32, 5.3), ylim=(-.55, 7.92), xlabel=r'Measured $k_\star$ / predicted $k_\star$')
-    b.axvspan(.8, 1.25, color='#e5edf6', lw=0)
+    b.axvspan(.8, 1.25, color='#192e43', lw=0)
     b.axvline(1, color=BLUE, lw=.68, ls=(0, (2, 1.6)))
     b.axhline(2.65, color=SOFT, lw=.6)
     b.spines['left'].set_visible(False)
@@ -120,7 +204,7 @@ def transfer():
         yy = pos + np.linspace(.24, -.24, len(ratios))
         b.plot(ratios, yy, lw=.72, color=RULE)
         for i, (r, h) in enumerate(zip(ratios, yy, strict=True)):
-            b.plot(r, h, 'o', ms=4.1, mew=.9, mec=BLUE, mfc=BLUE if i == len(yy) - 1 else 'white')
+            b.plot(r, h, 'o', ms=4.1, mew=.9, mec=BLUE, mfc=BLUE if i == len(yy) - 1 else BG)
     save(fig, 'transfer')
 
 
@@ -138,11 +222,11 @@ def precision():
     a.yaxis.set_minor_locator(NullLocator())
     a.xaxis.set_minor_locator(NullLocator())
     names = ('Fashion', 'CIFAR', 'Actor', 'Critic')
-    for network, label, c, mk in zip(NETWORKS, names, (INK, BLUE, RUST, '#08766e'), 'os^D', strict=True):
+    for network, label, c, mk in zip(NETWORKS, names, (INK, BLUE, RUST, GREEN), 'os^D', strict=True):
         n, err = data[network]['n'], data[network]['error']
         a.plot(n, err, color=c, lw=1.05)
         a.plot(n[:-1], err[:-1], mk, ms=3.35, color=c, mew=.45)
-        a.plot(n[-1], err[-1], mk, ms=4.3, mfc='white', mec=c, mew=1)
+        a.plot(n[-1], err[-1], mk, ms=4.3, mfc=BG, mec=c, mew=1)
         shift = (4, -7) if network == 'actor' else (4, 0)
         a.annotate(label, (n[-1], err[-1]), xytext=shift, textcoords='offset points',
                    va='center', color=c, annotation_clip=False, fontsize=7.6)
@@ -154,11 +238,11 @@ def precision():
     left = np.zeros(4)
     for values, label, color in zip(np.array([data[s]['slopes'] for s in NETWORKS]).T,
                                     ('Support', 'Magnitude', 'Cancellation'),
-                                    ('#ccd6e2', '#6692bd', '#173b64'), strict=True):
+                                    (GREEN, BLUE, RUST), strict=True):
         b.barh(range(3, -1, -1), values, left=left, height=.54, color=color,
-               edgecolor='white', linewidth=.5, label=label)
+               edgecolor=BG, linewidth=.5, label=label)
         left += values
-    b.vlines(.5, -.57, 3.53, colors='white', lw=1.3)
+    b.vlines(.5, -.57, 3.53, colors=BG, lw=1.5)
     b.vlines(.5, -.57, 3.53, colors=INK, linestyles=(0, (2, 1.5)), lw=.7)
     b.legend(loc='upper right', ncol=3, borderaxespad=0, borderpad=0, columnspacing=.92,
              fontsize=7.05, handlelength=.85, handletextpad=.35)
@@ -200,10 +284,10 @@ def paired_effects(data):
             delta *= 100
         ax.axhline(0, color=RULE, lw=.65, ls=(0, (3, 2)))
         jitter = np.linspace(-.046, .046, 4)
-        ax.plot([jitter, 1 + jitter], delta, lw=.66, color='#b6bec7')
+        ax.plot([jitter, 1 + jitter], delta, lw=.66, color=RULE)
         for j, arm in enumerate(VARIANTS[1:]):
             color = COLORS[arm]
-            ax.plot(j + jitter, delta[j], 'o', mec=color, mew=.85, mfc='white', ms=3.9)
+            ax.plot(j + jitter, delta[j], 'o', mec=color, mew=.85, mfc=BG, ms=3.9)
             avg = delta[j].mean()
             side = -1 if j == 0 else 1
             x = j + side * .17
@@ -211,7 +295,7 @@ def paired_effects(data):
             ax.annotate(f'{avg:+.2f}'.replace('-', '−'), (x, avg), xytext=(side * 4, 0),
                         textcoords='offset points', ha='right' if j == 0 else 'left',
                         va='center', color=color, fontsize=7.45)
-        ax.set_xlim(-.78, 1.78)
+        ax.set_xlim(-.95, 1.95)
         ax.set_ylim(ticks[0] - .15 * (ticks[1] - ticks[0]), ticks[-1] + .23 * (ticks[1] - ticks[0]))
         ax.set_yticks(ticks)
         ax.set_xticks([0, 1], [LABELS[a] for a in VARIANTS[1:]], fontsize=9)
@@ -222,8 +306,12 @@ def paired_effects(data):
 
 
 if __name__ == '__main__':
+    grids = panels()
+    budget_shares(grids)
+    resnet_schedules()
+    scaling(grids)
     fixed_panel()
-    transfer()
+    transfer(grids)
     precision()
     study = live()
     schedules(study)
