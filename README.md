@@ -1,89 +1,74 @@
 # How much memory does MetaOptimize need?
 
-Jasper Jonkhans · Research exposé · Work in progress · [Implementation](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py) · [Data and methods](data/)
+Jasper Jonkhans · Research exposé · [Implementation](https://github.com/jasperjonkhans/MetaOptimize/blob/cfc83d3cc4b4e65a79e30c98bc8e08f678786424/meta_optimize/trace_sampling.py) · [Data and methods](data/)
 
-**2.57 MB instead of 44.70 MB for sensitivity traces and indices.** On a CIFAR-10 ResNet-18 with 11,173,962 weights, I used 213,936 traces to adapt the learning rate. Mean final test cross-entropy was 0.9227 with sampling and 0.9274 with the full trace across 16 paired seeds. Yet the sampled learning rates missed the original tracking target.
+Meta-gradient methods are gradient-based methods for hyperparameter learning. In recent years, research has shown that in many settings, learning discount factors and learning rates can substantially affect how quickly a model learns and how well it performs.
 
-How small can the sample be? That depends on what it must preserve. In the [same regression problem](#same-regression-different-exponents), matching the learning rate takes $\Theta(\sqrt n)$ traces while estimating the magnitude of the meta-gradient takes $\Theta(n)$. A low [test loss](#trace-storage-and-training-loss) is a third objective. The distinction matters most when we [learn several hyperparameters at once](#from-one-learning-rate-to-many-meta-parameters).
+These performance gains can come with substantial increases in memory use and running time. In the Hessian-free variant of [MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) we study, the full method tracks how each model parameter responds to changes in each meta-parameter. With $n$ model parameters and $m$ meta-parameters, storing these sensitivities takes $\Theta(nm)$ space. The full method performs $\Theta(nm)$ operations per training step to update them and compute the meta-gradient.
+
+This research exposé investigates how closely we can reproduce the meta-parameters learned by the full method if we approximate the meta-gradient using only a small subset of the $n$ model parameters. We call the size of this subset $k$. We still update all $n$ model parameters.
+
+We present a framework that relates properties of the learning problem and the learner to the minimum sample size $k_{\min}$ needed to stay within a given error $\epsilon_0$. For each positive meta-parameter, we compare its logarithm with that of the corresponding meta-parameter in the full method. Our error measure is the root mean square of this difference over training steps and paired runs.
+
+We use this framework to derive asymptotic bounds on $k_{\min}$. In one regression problem, reproducing the learning rate requires $\Theta(\sqrt n)$ samples, while estimating the meta-gradient to a fixed relative accuracy requires $\Theta(n)$. On CIFAR-10, we tested our sampling method, Xraw, across a 63-fold increase in the number of ResNet-18 weights. Tracking $\lceil160\sqrt n\rceil$ sensitivities sufficed for a learning-rate error factor of 1.18 at all four widths. It missed our original target of 1.10 at the two largest widths.
 
 ## What determines the sample size?
 
-[MetaOptimize](https://proceedings.mlr.press/v267/sharifnassab25a.html) adapts hyperparameters during training. For a single global learning rate, the **Full** optimizer maintains a sensitivity trace $H_i$ for each weight: an estimate of how the weight responds to a change in the log learning rate. I keep a fixed sample of $k$ traces instead. Backpropagation and the base Lion update still use all $n$ weights.
-
-For an error metric $M$ and tolerance $\tau$, the object of interest is the **smallest** passing budget:
+Let $\lambda_{j,t}^{(k)}$ be the value of meta-parameter $j$ used at step $t$ when a fixed sample of $k$ weights controls training. Full uses all $n$ weights. Starting both runs from the same model and using the same minibatches, we compare the values they actually apply:
 
 $$
-k_{\min}^{M}(n,\tau)=\min\{k:M(n,k)\le\tau\}.
+D_j(n,k)=\sqrt{\mathbb E\left[\frac{1}{T}\sum_{t=0}^{T-1}
+\left(\log\frac{\lambda_{j,t}^{(k)}}{\lambda_{j,t}^{\mathrm{Full}}}\right)^2\right]},
+\qquad k_{\min,j}(n,\epsilon_0)=\min\{k:D_j(n,k)\le\epsilon_0\}.
 $$
 
-Finding a working budget gives an upper bound on this minimum. It does not tell us how the minimum scales.
+The expectation includes the random sample and the training seed. In our CIFAR-10 experiments, the only meta-parameter is the global learning rate $\alpha$. We report the error as a factor $F=\exp(D)$, so a target of 1.18 corresponds to $\epsilon_0=\log(1.18)$. A learning rate that is always 1.18 times Full's gives the same factor as one that is always $1/1.18$ times Full's. Individual steps, including the last, can differ by more. The factor does not bound test loss.
 
-### Estimating the meta-gradient on a fixed path
+### Why the learner matters
 
-Let $g_i$ be the current loss gradient and $c_i=H_i g_i$ the contribution of weight $i$. The full meta-gradient is $G=\sum_i c_i$. With $B=\sum_i c_i^2$ and $L=\sum_i|c_i|$, the signal fraction $q$ separates concentration from cancellation:
+For each weight $i$, a sensitivity trace $H_{ti}$ estimates how the weight responds to a change in the log learning rate. Multiplying it by the current loss gradient $g_{ti}$ gives the weight's contribution $c_{ti}=H_{ti}g_{ti}$ to the full meta-gradient $G_t=\sum_i c_{ti}$.
 
-$$
-q=\frac{G^2}{nB}=\frac{n_{\mathrm{eff}}}{n}r^2,\qquad
-n_{\mathrm{eff}}=\frac{L^2}{B},\qquad r=\frac{|G|}{L}.
-$$
-
-A few large contributions reduce the effective count. Opposing signs reduce $r$. Both make estimation harder. For a uniform sample $I$ drawn without replacement, independently of the path, $\widehat G=(n/k)\sum_{i\in I}c_i$ is unbiased. For $n\ge2$ and $G\ne0$, finite-population variance gives
+[Meta-Lion](https://proceedings.mlr.press/v267/sharifnassab25a.html) uses the sign of a mixture of the estimated meta-gradient and its momentum $z_t$:
 
 $$
-\frac{\mathbb E[(\widehat G-G)^2]}{G^2}=\frac{n-k}{k(n-1)}\left(\frac1q-1\right),\qquad
-k_{\min}^{G}=\max\left(1,\left\lceil\frac{n(1-q)}{1-q+(n-1)q\varepsilon^2}\right\rceil\right).
+b_t=\text{sign}(0.9z_t+0.1\widehat G_t),\qquad
+\log\alpha_{t+1}=\log\alpha_t-\eta b_t,\qquad
+z_{t+1}=0.99z_t+0.01\widehat G_t.
 $$
 
-Here $\varepsilon>0$ bounds relative RMS error. For example, if 100 of 10,000 weights contribute equally with the same sign, 1,985 samples suffice at 20% error. Reverse 25 signs and the same effective count now requires 4,994 samples.
+With zero initial momentum, multiplying every meta-gradient by the same positive constant scales the momentum by that constant. Every sign decision stays the same, so the learner follows exactly the same learning-rate schedule.
 
-For a whole run, divide the summed mean squared error by $\sum_t G_t^2$ before taking the square root (NRMSE). The same formula holds with $q_{\mathrm{agg}}=\sum_t G_t^2/(n\sum_t B_t)$ when the signal is nonzero. This evaluates samples **on Full's path**. Once a sample controls the learning rate, the path itself depends on the draw, so the fixed-path calculation no longer applies directly.
+More generally, let $E$ be the event that the sampled and full learners make different sign decisions at least once before the last applied rate. Until the first disagreement, the weights and retained traces coincide. We can therefore identify that first disagreement on Full's trajectory. After it, the two runs can follow different paths.
 
-![Uniform sampling error against the share of weights sampled, on linear axes for ten ResNet-18 widths and three seeds.](figures/uniform-error.png)
-
-*Each curve covers 128 budgets. The horizontal axis is the fraction of weights sampled, not the fraction of memory used.* [Zoom into the first 1%](figures/uniform-detail.png) · [Measurements](data/resnet.csv.gz)
-
-## When does a square-root budget suffice?
-
-For uniform sampling at fixed positive tolerance, the exact formula implies
+For a fixed meta-step size $\eta$ without clipping, the first disagreement creates a log gap of at least $\eta$. Each later step can add at most $2\eta$ to the gap. This gives bounds on the tracking error:
 
 $$
-k_{\min}^{G}=O(\sqrt n)\quad\Longleftrightarrow\quad K=nq=\Omega(\sqrt n).
+\frac{\eta^2}{T}\Pr(E)\le D^2(n,k)\le (2\eta T)^2\Pr(E).
 $$
 
-If $K\sim A\sqrt n$, then $k_{\min}^{G}\sim\sqrt n/(A\varepsilon^2)$. Halving the tolerated error quadruples the leading budget. If $K$ stays bounded, the minimum is linear in $n$.
-
-## Why tracking the learning rate can be cheaper
-
-Meta-Lion updates the log learning rate using the **sign** of a mixture of the current estimate and momentum:
-
-$$
-\log\alpha_{t+1}=\log\alpha_t-\eta\operatorname{sign}(0.9z_t+0.1\widehat G_t),\qquad z_{t+1}=0.99z_t+0.01\widehat G_t.
-$$
-
-Multiplying the entire sequence of meta-gradients by one positive constant scales the momentum by the same amount and leaves every decision unchanged. To compare the learning rates actually applied in paired runs, I use
-
-$$
-D^2(n,k)=\mathbb E\left[\frac1T\sum_{t=1}^T\log^2\left(\frac{\alpha_t^{(k)}}{\alpha_t^{\mathrm{Full}}}\right)\right],\qquad k_{\min}^{\mathrm{LR}}(n,F)=\min\{k:\exp(D(n,k))\le F\}.
-$$
-
-A ratio of 1.30 at every step, or its reciprocal, gives a factor of 1.30. This is **not** a 30% cap on the last step, any single seed, or test loss.
+For fixed $T$ and $\eta>0$, the tracking error tends to zero exactly when the probability of a disagreement tends to zero. The following example gives the minimum sample size at a fixed, nonzero tolerance.
 
 ### Same regression, different exponents
 
-Take $n=d^2$ weights and loss $\ell(w)=(a^\top w-0.75)^2/2$. Only one row is active. One coefficient is $1/2$ and the other $d-1$ each equal $1/[2(d-1)]$. Use one fixed uniform sample, zero initial weights and moments, Hessian-free Lion and Meta-Lion, no weight decay, $\alpha_0=\eta=10^{-3}$, discount 1 and 1,000 updates.
+Take $n=d^2$ weights in one tensor and the loss $\ell(w)=(a^\top w-0.75)^2/2$. Only one row of $d$ coefficients is nonzero. One coefficient is $1/2$ and the remaining $d-1$ each equal $1/[2(d-1)]$. We draw a uniform sample $I$ without replacement and keep it for 1,000 updates. We use Lion and Meta-Lion with zero initial weights, traces and moments, $\alpha_0=\eta=10^{-3}$, discount 1 and no weight decay.
 
-All active gradients are positive multiples of the same residual. Lion therefore gives those weights identical updates and traces. If the sample hits the row, the estimated meta-gradient is Full's multiplied by $(n/k)\sum_{i\in I}a_i>0$ at every step. By induction the learning rates match exactly. A miss freezes the rate at its initial value, giving log-RMS distance $D_0\approx0.4015704$ from Full.
+All active gradients are positive multiples of the same residual. Lion gives the active weights identical updates, so their traces stay equal. If the sample hits the row, the estimated meta-gradient equals Full's multiplied by the same positive factor $(n/k)\sum_{i\in I}a_i$ at every step. The learning rates match exactly. If the sample misses the row, the learning rate stays at its initial value, at a log RMS distance $D_0\approx0.4015704$ from Full.
 
-$$
-D^2(n,k)=D_0^2 P_0,\qquad P_0=\frac{\binom{n-d}{k}}{\binom nk}=\prod_{j=0}^{k-1}\left(1-\frac d{n-j}\right)\longrightarrow e^{-C}\quad\text{when } k\sim C\sqrt n.
-$$
-
-The miss probability decreases with $k$. Inverting it gives the first limit below for $1<F<e^{D_0}$. For the second, the contributions on Full's path are $a_iG_t$ and $\sum_i a_i^2\to1/4$. Substitution into the variance formula gives
+The squared tracking error is therefore $D_0^2$ times the probability of missing the row:
 
 $$
-\frac{k_{\min}^{\mathrm{LR}}(n,F)}{\sqrt n}\longrightarrow 2\log\frac{D_0}{\log F},\qquad
-\frac{k_{\min}^{G}(n,\varepsilon)}{n}\longrightarrow\frac{1}{1+4\varepsilon^2}.
+D^2(n,k)=D_0^2\frac{\binom{n-d}{k}}{\binom nk}
+=D_0^2\prod_{i=0}^{k-1}\left(1-\frac{d}{n-i}\right)
+\longrightarrow D_0^2 e^{-C}\quad\text{for } k\sim C\sqrt n.
 $$
+
+The miss probability decreases with $k$. For $0<\epsilon_0<D_0$, inverting this limit gives
+
+$$
+k_{\min}(n,\epsilon_0)\sim 2\log\left(\frac{D_0}{\epsilon_0}\right)\sqrt n.
+$$
+
+Any active coordinate gives the right direction. Estimating the magnitude of the meta-gradient requires accounting for the single coordinate that carries half the mass. On Full's trajectory, $c_{ti}=a_iG_t$ and $\sum_i a_i^2\to1/4$. Substituting these into the [sampling variance](#when-does-a-square-root-budget-suffice) gives $k_{\min}^{G}/n\to1/(1+4\varepsilon^2)$ at fixed normalized root mean square error (NRMSE) $\varepsilon$.
 
 | Requirement | Leading budget | Exact minimum at 1,048,576 weights |
 |:--|--:|--:|
@@ -91,82 +76,108 @@ $$
 | Learning-rate factor 1.30 | $0.85130\sqrt n$ | 871 |
 | Meta-gradient NRMSE 0.50 | $n/2$ | 524,544 |
 
-Hitting any active coordinate is enough to get the direction right. Estimating the magnitude requires accounting for the coordinate that carries half the mass. These constants belong to the regression, not to CIFAR-10.
-
 ## Xraw: sampling within tensors
 
-A small tensor can contribute heavily to $G$ yet receive few samples in a global draw. **Fixed Xraw** reserves up to two places per tensor, then allocates the remaining places using tensor size and the first gradient's squared norm. Within tensor $j$, the optimizer draws $k_j$ of its $N_j$ coordinates uniformly without replacement, keeps the indices throughout training and uses
+A small tensor can contribute heavily to the meta-gradient yet receive few samples in a global draw. Xraw reserves up to two places per tensor, then allocates the remaining places according to tensor size and the squared norm of the first gradient. Within each tensor $j$, we draw $k_j$ of its $N_j$ coordinates uniformly without replacement and keep their indices throughout training. We estimate the meta-gradient by expanding each sample sum to the size of its tensor:
 
 $$
-\widehat G_{\mathrm{Xraw}}=\sum_j\frac{N_j}{k_j}\sum_{i\in I_j}c_i,\qquad \sum_j k_j=k.
+\widehat G_t=\sum_j\frac{N_j}{k_j}\sum_{i\in I_j}c_{ti},\qquad \sum_j k_j=k.
 $$
 
-On an independent reference path, the variance now depends on the spread *within* tensors and the [allocation of samples](data/README.md#xraw-allocation-and-error). The global uniform formula does not give the Xraw minimum.
+On an independent reference path, the sampling variance now depends on the spread of contributions *within* tensors and on [how we allocate the sample](data/README.md#xraw-allocation-and-error). In the tracking experiments, this estimate directly controls the learning rate.
 
 ## How closely do the learning rates track the full trace?
 
-I tested two fixed budgets on four CIFAR-10 ResNet-18 widths. Each of 16 paired seed blocks contained Full, both budgets at each width, and two additional diagnostic runs: **224 trainings**, each with 20 epochs and 10,000 updates. Initial weights and minibatch order matched within each pair. The sampled optimizer controlled its own learning rate.
+We trained ResNet-18 on CIFAR-10 at widths 8, 16, 32 and 64, ranging from 176,402 to 11,173,962 weights. Each of 16 seed blocks included Full and two Xraw budgets at each width, plus two diagnostic runs. In total, we trained 224 models for 20 epochs each and recorded the learning rate applied at every one of the 10,000 updates.
 
-**The original target was a factor of 1.10. Even the larger budget failed at widths 32 and 64.** The table instead asks how much tolerance makes each tested rule sufficient. Each column takes the worst of the four widths.
+At $\lceil160\sqrt n\rceil$, the observed error factor rose from 1.0711 at width 8 to 1.1506 at width 64. The table gives the worst result across widths for each budget. We also repeated the analysis leaving out one seed block at a time.
 
-| Fixed budget | Observed factor | Simultaneous 95% upper bound | Worst bound including leave-one-block-out | Rounded up |
-|:--|--:|--:|--:|--:|
-| $\lceil160\sqrt n\rceil$ | 1.1506 | 1.1737 | 1.1764 | **1.18** |
-| $\lceil64\sqrt n\rceil$ | 1.2295 | 1.2688 | 1.2729 | **1.28** |
+| Traces sampled | Observed factor | Simultaneous 95% upper bound | Worst upper bound with one block omitted |
+|:--|--:|--:|--:|
+| $\lceil160\sqrt n\rceil$ | 1.1506 | 1.1737 | 1.1764 |
+| $\lceil64\sqrt n\rceil$ | 1.2295 | 1.2688 | 1.2729 |
 
-At **1.18**, the smaller rule fails at width 64 (lower bound 1.1915). At **1.30**, it suffices with **60% fewer traces**. These thresholds were read off after the experiment. The approximate bands use 10,000 bootstrap resamples of whole seed blocks across ten active comparisons and four constant-rate controls. They do not establish a minimum or an asymptotic exponent for ResNet-18.
+The larger budget met the prespecified secondary target of 1.20 at all four widths. We obtained 1.18 by rounding up the largest upper bound after the experiment. At width 64, the smaller budget missed 1.18 even at its lower confidence bound of 1.1915. If we allow a factor of 1.30, the smaller budget suffices at all four widths with 60% fewer traces.
 
-The distinction between the two metrics also shows up in the data. At width 64, tracking within a factor of 1.18 took at most **534,840 traces**. Reaching NRMSE 0.50 on the pooled Full trajectories required **1,321,436 traces** under the same Xraw allocation rule.
+We estimated simultaneous bands by resampling whole seed blocks 10,000 times across ten Xraw comparisons and four constant-rate controls. With 16 blocks the bands are approximate. These results tell us which budgets worked at the tested sizes. They do not establish how the minimum scales on CIFAR-10.
 
-The earlier [two-seed learning-rate plots](figures/resnet-rates.png) use a different statistic: the median relative gap at 40 paired epoch ends. At $64\sqrt n$ that gap was 9.9%, despite a reference NRMSE of 1.58. [Epoch data](resnet-xraw-epochs.csv) · [Definitions](data/README.md#learning-rate-comparisons) · [Separate Walker Walk study with fresh draws](figures/schedules.png)
+At width 64, 534,840 traces sufficed for a learning-rate factor of 1.18. Reaching NRMSE 0.50 for the meta-gradient on the pooled Full trajectories required 1,321,436 traces under the same Xraw allocation rule.
 
-## Trace storage and training loss
+The [earlier learning-rate plots](figures/resnet-rates.png) show two seeds and use a different statistic. Across 40 [paired epoch ends](resnet-xraw-epochs.csv), the median relative learning-rate gap was 9.9% at $64\sqrt n$ and 18.2% at $32\sqrt n$. The corresponding [reference NRMSEs](data/README.md#learning-rate-comparisons) were 1.58 and 2.28. In a separate [Walker Walk experiment](figures/schedules.png) we kept all traces and drew a fresh sample each step.
 
-### Does a smaller sample hurt final test loss?
+## Trace storage and test loss
 
-In the 16-block study, the smaller panel had lower mean test cross-entropy than Full at **three of four widths**. I evaluated each model on all 10,000 CIFAR-10 test images after epoch 20. The last two columns compare the smaller panel with Full.
+With one FP32 trace per weight, Full uses $4n$ bytes. Xraw stores one FP32 trace and one 64-bit index per sampled weight, or $12k$ bytes. At width 64, the smaller panel kept 213,936 traces and used 2.57 MB instead of 44.70 MB. Its mean test cross-entropy was 0.9227, compared with 0.9274 for Full.
 
-| Width | Full | $160\sqrt n$ | $64\sqrt n$ | Lower loss than Full | Trace and index bytes / Full |
+We evaluated each model on all 10,000 CIFAR-10 test images after epoch 20. The last two columns compare the smaller panel with Full.
+
+| Width | Full | $160\sqrt n$ | $64\sqrt n$ | Lower test loss than Full | Trace and index bytes / Full |
 |--:|--:|--:|--:|--:|--:|
 | 8 | 1.2269 | 1.2252 | **1.2083** | 13/16 | 45.72% |
 | 16 | 1.2297 | 1.2405 | **1.2212** | 10/16 | 22.92% |
 | 32 | **1.0777** | 1.0789 | 1.0803 | 8/16 | 11.48% |
 | 64 | 0.9274 | 0.9248 | **0.9227** | 9/16 | 5.74% |
 
-At width 64 the mean paired difference was −0.0047, with a standard deviation of 0.0294 across seeds. Test loss was descriptive. The learning-rate bands do not apply to it. The constant-rate control compared schedules only; it was not a separately trained baseline. The 16-block results are reported here in aggregate, separately from the earlier runs in this repository.
+The smaller panel had lower mean loss than Full at three of four widths. At width 64, the mean paired difference was $-0.0047$ with a standard deviation of 0.0294 across seeds. The test losses are descriptive. The confidence bands in Figure 1 apply only to learning-rate tracking. The constant-rate control compared schedules without training a separate model.
 
 ### Can sampling beat both Full and fixed-rate Lion?
 
-Two earlier CIFAR-10 studies trained all three methods. **Base** is Lion with a fixed learning rate. **Sampled** uses a fixed, globally uniform panel rather than Xraw. The budgets were about $1.6\sqrt n$. The table reports all paired seeds, not just the runs where sampling won.
+Two earlier CIFAR-10 experiments trained all three methods. Base used a fixed learning rate. The sampled optimizer used a fixed, globally uniform sample of about $1.6\sqrt n$ traces rather than Xraw. The table gives mean final test cross-entropy over all [paired seeds](paired-endpoints.csv).
 
 | Model | Updates | Traces sampled | Base | Full | Sampled | Sampled beat both |
 |:--|--:|--:|--:|--:|--:|--:|
 | CNN, 156,074 weights | 2,048 | 631 | 0.8861 | **0.8621** | 0.8675 | 2/6 |
 | ResNet-18, 11,173,962 weights | 10,000 | 5,333 | **0.7936** | 0.9178 | 0.8504 | 0/5 |
 
-With **631 traces**, the CNN beat both baselines on seeds 1 and 2. On average, it beat Base but not Full. The sampled ResNet beat Full in all five pairs and lost to Base in all five. Neither study establishes a lower mean test loss than both baselines. [Paired endpoints](paired-endpoints.csv)
+With 631 traces, the CNN beat both baselines on seeds 1 and 2. On average, it beat Base but lost to Full. The sampled ResNet beat Full in all five pairs and lost to Base in all five. The ranking was the same on the original three seeds: 0.7803 for Base, 0.8572 for sampling and 0.9037 for Full. Neither experiment showed a lower mean test loss than both baselines.
 
-In the five-seed ResNet study, Full used 89,391,708 extra bytes and the uniform sample used 64,004. That **99.93% reduction** includes an unused full-size buffer in the original Full optimizer. The opening comparison uses a tighter baseline: one FP32 trace per weight, no spare buffer. Neither comparison measures total GPU memory. [Storage and training protocol](data/README.md#storage-and-training-protocol)
+In the five-seed ResNet experiment, the [original Full implementation](data/README.md#storage-and-training-protocol) used 89,391,708 extra bytes and the sampled implementation used 64,004. That 99.93% reduction includes an unused full-size buffer in Full. The 16-block comparison above counts only traces and indices. Neither measures total GPU memory.
 
-## Does the budget transfer to larger models?
+## When does a square-root budget suffice?
+
+For the separate question of estimating the meta-gradient on a fixed training path, we can solve for the minimum under uniform sampling. Write $G=\sum_i c_i$, $L=\sum_i|c_i|$ and $B=\sum_i c_i^2$ at one step. The signal fraction $q$ separates concentration from cancellation:
+
+$$
+q=\frac{G^2}{nB}=\frac{n_{\mathrm{eff}}}{n}r^2,\qquad
+n_{\mathrm{eff}}=\frac{L^2}{B},\qquad r=\frac{|G|}{L}.
+$$
+
+A few large contributions reduce the effective count $n_{\mathrm{eff}}$. Opposing signs reduce the fraction $r$ that survives cancellation. Both increase the sample size needed for a given relative accuracy.
+
+For a uniform sample $I$ drawn without replacement, independently of the path, $\widehat G=(n/k)\sum_{i\in I}c_i$ is unbiased. For $n\ge2$ and $G\ne0$, the [finite-population variance](https://doi.org/10.1080/01621459.1952.10483446) gives
+
+$$
+\frac{\mathbb E[(\widehat G-G)^2]}{G^2}=\frac{n-k}{k(n-1)}\left(\frac1q-1\right),\qquad
+k_{\min}^{G}=\max\left(1,\left\lceil\frac{n(1-q)}{1-q+(n-1)q\varepsilon^2}\right\rceil\right).
+$$
+
+If 100 of 10,000 weights contribute equally with the same sign, 1,985 samples suffice at 20% relative RMS error. Reverse 25 signs and the same effective count now requires 4,994 samples.
+
+For a whole run, we sum the expected squared errors over time, divide by $\sum_t G_t^2$ and take the square root to obtain NRMSE. The same formula holds with $q_{\mathrm{agg}}=\sum_t G_t^2/(n\sum_t B_t)$ when the signal is nonzero. At a fixed positive tolerance, $k_{\min}^{G}=O(\sqrt n)$ exactly when $K=nq_{\mathrm{agg}}=\Omega(\sqrt n)$. If $K\sim A\sqrt n$, then $k_{\min}^{G}\sim\sqrt n/(A\varepsilon^2)$. Halving the tolerated error quadruples the leading budget in this case.
+
+![Uniform sampling error against the share of weights sampled for ten ResNet-18 widths.](figures/uniform-error.png)
+
+*Figure 2. Meta-gradient estimation error on Full's trajectory. Each curve covers 128 sample sizes. The sampled estimates do not control training here.* [First 1%](figures/uniform-detail.png) · [Measurements](data/resnet.csv.gz)
+
+### Does the budget transfer to larger models?
 
 ![Uniform minima in controlled regression and a square-root prediction for Xraw on larger Cheetah Run actors.](figures/root-law.png)
 
-*Left: median analytical minimum over eight seeds per size at NRMSE 0.50. Right: first tested Xraw budget meeting that target on all three seeds. The two filled points were held out.* [Controlled moments](data/controlled-moments.csv) · [Frozen predictions](data/panel-forecasts.csv)
+*Figure 3. Left: median analytical minimum over eight seeds per size at NRMSE 0.50. Right: first tested Xraw budget meeting that target on all three seeds. The two filled points were held out.* [Controlled moments](data/controlled-moments.csv) · [Frozen predictions](data/panel-forecasts.csv)
 
-In the controlled one-row experiment, $6\sqrt n$ covered the uniform minimum in all 80 runs. On Cheetah Run, fitting $22.35\sqrt n$ to three small PPO actors predicted 5,995 and 11,720 traces for two larger actors. The first passing budgets were 6,650 and 12,649. Cheetah was the only one of five control tasks to pass the [held-out exponent test](figures/transfer.png). For ResNet-18 the fit to seven widths underestimated all three held-out minima.
+In a separate one-row regression experiment, $6\sqrt n$ covered the uniform minimum in all 80 runs. On Cheetah Run, fitting $22.35\sqrt n$ to three small PPO actors predicted 5,995 and 11,720 traces for two larger actors. The first passing budgets were 6,650 and 12,649. Cheetah was the only one of five control tasks to pass the [held-out exponent test](figures/transfer.png). For ResNet-18, the fit to seven widths underestimated all three held-out minima at NRMSE 0.50.
 
-A rule can still be useful without predicting the minimum. At $32\sqrt n$, Xraw met the 0.50 target in 22 of 25 combinations of control task and actor width. Uniform sampling met it in 8.
+At $32\sqrt n$, Xraw met the 0.50 target in 22 of 25 combinations of control task and actor width. Uniform sampling met it in 8. These experiments measured the error of the meta-gradient estimate. They did not test how closely a sampled PPO learner reproduces the full learning rate.
 
 ## From one learning rate to many meta-parameters
 
-A dense sensitivity matrix has one row per model weight and one column per meta-parameter, with $H_{ij}=\partial w_i/\partial\lambda_j$. The meta-gradient contribution is $H^\top\nabla_w\ell$. If the recurrence can update selected rows without the rest of the matrix, the columns can share a single index per sampled row. With FP32 sensitivities and 64-bit indices, the storage in bytes is
+With $m$ meta-parameters, the sensitivity matrix has one row per model weight and one column per meta-parameter. If we can update the selected rows independently of the rest, all $m$ columns can share one index per sampled weight. For FP32 sensitivities and 64-bit indices the storage in bytes is
 
 $$
 S_{\mathrm{Full}}=4nm,\qquad S_{\mathrm{sample}}=4km+8k,\qquad
 \frac{S_{\mathrm{sample}}}{S_{\mathrm{Full}}}=\frac{k}{n}\left(1+\frac{2}{m}\right).
 $$
 
-With one learning rate, sampling saves trace memory only if $3k<n$. At width 8 the larger panel actually used **more** bytes than Full. At width 64, keeping 213,936 rows for 16 meta-parameters would take **15.40 MB instead of 715.13 MB**. This is a storage calculation, not an experiment with 16 meta-parameters. The CIFAR-10 runs used $m=1$.
+With one learning rate, the sample and its indices take less space than Full only if $3k<n$. At width 8 the larger panel used more memory than Full. At width 64, keeping the same 213,936 rows for 16 meta-parameters would take 15.40 MB instead of 715.13 MB. This is a storage calculation. The CIFAR-10 experiments used $m=1$.
 
-The next test is to vary $n$ and $m$ independently, choose budgets on validation data, then compare final test loss against both Full and Base on fresh paired seeds. The key question is whether the required number of rows stays small as more hyperparameters are learned. If $k_{\min}=O(\sqrt n)$ uniformly in $m$, trace storage falls from **$\Theta(nm)$ to $O(m\sqrt n)$**. If the metric requires a fixed fraction of all rows, it remains **$\Theta(nm)$**. The weights, base optimizer and backpropagation remain dense in either case.
+The open question is how many rows a single sample needs to track every meta-parameter within its tolerance as $m$ grows. We plan to vary $n$ and $m$ independently, choose sample sizes on validation data and compare test loss against Full and Base on fresh paired seeds. If $O(\sqrt n)$ shared rows suffice uniformly in $m$, sensitivity storage falls from $\Theta(nm)$ to $O(m\sqrt n)$. If a fixed fraction of all rows is necessary, it remains $\Theta(nm)$.
